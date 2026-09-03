@@ -1,0 +1,29 @@
+groq:
+  base_url: "https://api.groq.com/openai/v1"
+  max_concurrency: 2
+  max_retries: 6
+  timeout_seconds: 120
+
+models:
+  candidate_a:
+    id: "openai/gpt-oss-20b"
+    label: "gpt-oss-20b"
+    input_per_1m_usd: 0.17
+    output_per_1m_usd: 0.36
+  candidate_b:
+    id: "openai/gpt-oss-120b"
+    label: "gpt-oss-120b"
+    input_per_1m_usd: 0.33
+    output_per_1m_usd: 0.71
+  user_simulator:
+    id: "openai/gpt-oss-120b"
+
+evaluation:
+  k_trials: 3
+  upstream_sample_size: 20
+  random_seed: 42
+  max_turns: 12
+  db_path: "eval_runs.db"
+  report_path: "BENCHMARK_REPORT.md"
+  custom_tasks_path: "extensions/custom_tasks/paypal_tasks_10.json"
+  upstream_dir: "upstream"
