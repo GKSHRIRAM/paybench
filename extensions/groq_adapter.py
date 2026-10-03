@@ -159,6 +159,16 @@ class GroqAdapter:
                     raise
 
                 retry_after = _extract_retry_after_seconds(exc)
+                response = getattr(exc, "response", None)
+                headers = getattr(response, "headers", None) or {}
+                should_retry_hdr = str(
+                    headers.get("x-should-retry") or headers.get("X-Should-Retry") or ""
+                ).lower()
+                if should_retry_hdr == "false" or (
+                    retry_after is not None and retry_after > 120.0
+                ):
+                    raise
+
                 base_delay = min(60.0, (2.0 ** attempt) + random.uniform(0.1, 0.75))
                 delay = max(retry_after, base_delay) if retry_after is not None else base_delay
                 attempt += 1

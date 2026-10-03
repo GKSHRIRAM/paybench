@@ -15,6 +15,10 @@ from pydantic import BaseModel, Field
 from extensions.custom_tasks.sandbox import READ_ONLY_TOOLS, WRITE_TOOLS
 
 NON_DETERMINISTIC_KEYS = frozenset({"log_id", "created_at_runtime", "timestamp_runtime"})
+# Free-text prose explanations vary across valid runs; keep every structured field
+# (ids, amounts, balances, statuses, hold_type, hold_status, severity, code) strict.
+FREE_TEXT_KEYS = frozenset({"reason", "resolution_reason", "hold_reason"})
+IGNORED_KEYS = NON_DETERMINISTIC_KEYS | FREE_TEXT_KEYS
 
 
 class VerificationResult(BaseModel):
@@ -53,7 +57,7 @@ def canonicalize_value(value: Any) -> Any:
         return {
             k: canonicalize_value(v)
             for k, v in sorted(value.items())
-            if k not in NON_DETERMINISTIC_KEYS
+            if k not in IGNORED_KEYS
         }
     return value
 
@@ -108,7 +112,11 @@ def _is_read_only(tool_name: str) -> bool:
 def _normalize_action(action: Dict[str, Any]) -> Dict[str, Any]:
     name = str(action.get("name", ""))
     args = action.get("arguments") or {}
-    norm_args = {k: canonicalize_value(v) for k, v in sorted(args.items())}
+    norm_args = {
+        k: canonicalize_value(v)
+        for k, v in sorted(args.items())
+        if k not in IGNORED_KEYS
+    }
     return {"name": name, "arguments": norm_args}
 
 

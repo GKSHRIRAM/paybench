@@ -65,6 +65,7 @@ async def run_upstream_episode(
 ) -> Dict[str, Any]:
     """Run one upstream indian_banking task via GroqAdapter with deterministic DB/ACTION grading."""
     _ensure_upstream_importable(upstream_dir)
+    from tau2.data_model.message import ToolCall as Tau2ToolCall
     from tau2.domains.indian_banking.environment import get_environment
 
     env = get_environment()
@@ -116,18 +117,18 @@ async def run_upstream_episode(
         for tc in res.tool_calls:
             args = tc.parsed_arguments()
             executed_actions.append({"name": tc.name, "arguments": args})
-            try:
-                tool_output = env.get_response(
-                    tool_call_name=tc.name,
-                    arguments=args,
-                )
-            except Exception as exc:  # pragma: no cover - upstream runtime dependent
-                tool_output = f"ERROR: {exc}"
+            tau2_tc = Tau2ToolCall(
+                id=tc.id,
+                name=tc.name,
+                arguments=args,
+                requestor="assistant",
+            )
+            tool_msg = env.get_response(tau2_tc)
             messages.append(
                 {
                     "role": "tool",
                     "tool_call_id": tc.id,
-                    "content": str(tool_output),
+                    "content": str(tool_msg.content),
                 }
             )
 
