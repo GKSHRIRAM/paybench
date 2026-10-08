@@ -382,5 +382,26 @@ def report(
     typer.echo(f"[OK] Generated report: {out}")
 
 
+@app.command()
+def serve(
+    host: str = typer.Option("127.0.0.1", "--host", help="Host interface to bind"),
+    port: int = typer.Option(8000, "--port", "-p", help="Port to listen on"),
+    config: str = typer.Option("config.yaml", "--config", "-c", help="Path to config.yaml"),
+) -> None:
+    """Launch the interactive web dashboard powered by eval_runs.db."""
+    import uvicorn
+
+    from extensions.dashboard import create_app
+
+    cfg = load_config(config)
+    web_app = create_app(
+        db_path=cfg.evaluation.db_path,
+        custom_tasks_path=cfg.evaluation.custom_tasks_path,
+        upstream_dir=cfg.evaluation.upstream_dir,
+    )
+    typer.echo(f"Starting Tau-PayPal-Ext dashboard at http://{host}:{port}")
+    uvicorn.run(web_app, host=host, port=port)
+
+
 if __name__ == "__main__":
     app()

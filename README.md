@@ -87,7 +87,16 @@ python -m extensions.cli run --suite custom --k 3
 python -m extensions.cli report
 ```
 
-> **Note:** No fabricated or hardcoded benchmark numbers are included in this repository. `BENCHMARK_REPORT.md` is generated exclusively from real runs persisted in `eval_runs.db`.
+### 4. Launch the Interactive Web Dashboard
+
+```bash
+python -m extensions.cli serve --host 127.0.0.1 --port 8000
+# Open http://127.0.0.1:8000 in your browser
+```
+
+Includes interactive Chart.js plots (accuracy & IPI safety, streamed TTFT/latency profile, cost vs. accuracy frontier, per-episode TTFT), a clickable **Task × Trial Outcome Matrix**, **Paired Exact McNemar's** 2×2 contingency matrices, and a slide-over **Trace Inspector**. All metrics are loaded dynamically from `eval_runs.db`.
+
+> **Note:** No fabricated or hardcoded benchmark numbers are included in this repository. `BENCHMARK_REPORT.md` and the dashboard display exclusively real runs persisted in `eval_runs.db`.
 
 ## Testing
 
