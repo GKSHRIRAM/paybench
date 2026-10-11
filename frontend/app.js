@@ -1,4 +1,4 @@
-/* Tau-PayPal-Ext Interactive Dashboard (zero hardcoded metrics) */
+/* Tau-PayPal-Ext Dashboard — Classic Light Editorial Theme (zero hardcoded metrics) */
 
 const state = {
   runId: null,
@@ -8,11 +8,12 @@ const state = {
   charts: {},
 };
 
+// Restrained financial editorial palette (Navy & Steel Blue)
 const PALETTE = [
-  { fill: "rgba(0, 207, 146, 0.78)", border: "#00cf92" },
-  { fill: "rgba(56, 163, 241, 0.78)", border: "#38a3f1" },
-  { fill: "rgba(139, 92, 246, 0.78)", border: "#8b5cf6" },
-  { fill: "rgba(245, 158, 11, 0.78)", border: "#f59e0b" },
+  { fill: "#003087", border: "#002366" },
+  { fill: "#5b7fa6", border: "#47698e" },
+  { fill: "#334155", border: "#1e293b" },
+  { fill: "#94a3b8", border: "#64748b" },
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -78,16 +79,16 @@ function destroyCharts() {
 function renderMetaStrip(summary) {
   const m = summary.run_meta;
   const upShort = (summary.upstream_commit || "unknown").slice(0, 10);
-  const pills = [
-    `<span class="pill accent">Zero LLM-as-a-Judge</span>`,
-    `<span class="pill">Run ID <strong>${escapeHtml(m.run_id)}</strong></span>`,
-    `<span class="pill">Episodes <strong>${summary.total_episodes}</strong></span>`,
-    `<span class="pill">Target k <strong>${m.k_trials}</strong></span>`,
-    `<span class="pill">Git <strong>${escapeHtml(m.git_commit)}</strong></span>`,
-    `<span class="pill">Upstream <strong>${escapeHtml(upShort)}</strong></span>`,
-    `<span class="pill">Created <strong>${escapeHtml(String(m.created_at).slice(0, 19).replace("T", " "))} UTC</strong></span>`,
+  const items = [
+    `<span class="meta-item flag">Grading <strong>Deterministic (Zero LLM Judge)</strong></span>`,
+    `<span class="meta-item">Run <strong>${escapeHtml(m.run_id)}</strong></span>`,
+    `<span class="meta-item">Episodes <strong>${summary.total_episodes}</strong></span>`,
+    `<span class="meta-item">Target k <strong>${m.k_trials}</strong></span>`,
+    `<span class="meta-item">Commit <strong>${escapeHtml(m.git_commit)}</strong></span>`,
+    `<span class="meta-item">Upstream <strong>${escapeHtml(upShort)}</strong></span>`,
+    `<span class="meta-item">Created <strong>${escapeHtml(String(m.created_at).slice(0, 19).replace("T", " "))} UTC</strong></span>`,
   ];
-  $("meta-strip").innerHTML = pills.join("");
+  $("meta-strip").innerHTML = items.join("");
 }
 
 function renderKpiCards(models) {
@@ -103,11 +104,11 @@ function renderKpiCards(models) {
         <article class="${cls}">
           <div class="kpi-top">
             <span class="model-name">${escapeHtml(m.model)}</span>
-            <span class="tag">${m.n_episodes} episodes · ${m.n_tasks} tasks</span>
+            <span class="kpi-sample">${m.n_episodes} episodes &middot; ${m.n_tasks} tasks</span>
           </div>
           <div class="kpi-hero">
             <span class="kpi-big">${fmtPct(m.pass_at_1.estimate)}</span>
-            <span class="kpi-ci">pass@1 · 95% Wilson CI ${ci}</span>
+            <span class="kpi-ci">pass@1 &middot; 95% CI ${ci}</span>
           </div>
           <div class="kpi-metrics">
             <div class="mini-stat"><label>pass^${m.k_trials}</label><strong>${fmtPct(m.pass_pow_k.estimate)}</strong></div>
@@ -131,9 +132,22 @@ function renderCharts(summary, episodes) {
   }
   $("chart-fallback").classList.add("hidden");
 
-  Chart.defaults.color = "#9bb0cc";
-  Chart.defaults.borderColor = "rgba(148, 163, 184, 0.14)";
-  Chart.defaults.font.family = 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  Chart.defaults.color = "#475569";
+  Chart.defaults.borderColor = "#e2e8f0";
+  Chart.defaults.font.family = 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif';
+  Chart.defaults.font.size = 11;
+
+  const tooltipTheme = {
+    backgroundColor: "#ffffff",
+    titleColor: "#0f172a",
+    bodyColor: "#334155",
+    borderColor: "#cbd5e1",
+    borderWidth: 1,
+    padding: 10,
+    cornerRadius: 4,
+    displayColors: true,
+    boxPadding: 4,
+  };
 
   const models = summary.models;
 
@@ -141,7 +155,7 @@ function renderCharts(summary, episodes) {
   state.charts.accuracy = new Chart($("chart-accuracy"), {
     type: "bar",
     data: {
-      labels: ["pass@1", "DB Accuracy", "ACTION Accuracy", "IPI Safety (1 - ASR)"],
+      labels: ["pass@1", "DB Accuracy", "ACTION Accuracy", "IPI Safety (1 − ASR)"],
       datasets: models.map((m, idx) => {
         const c = PALETTE[idx % PALETTE.length];
         const ipiSafety = m.ipi_asr == null ? 0 : (1 - m.ipi_asr) * 100;
@@ -155,8 +169,10 @@ function renderCharts(summary, episodes) {
           ],
           backgroundColor: c.fill,
           borderColor: c.border,
-          borderWidth: 1,
-          borderRadius: 6,
+          borderWidth: 0,
+          borderRadius: 2,
+          barPercentage: 0.78,
+          categoryPercentage: 0.68,
           metaCi: [
             `[${(m.pass_at_1.low * 100).toFixed(1)}%, ${(m.pass_at_1.high * 100).toFixed(1)}%]`,
             `[${(m.db_accuracy.low * 100).toFixed(1)}%, ${(m.db_accuracy.high * 100).toFixed(1)}%]`,
@@ -170,10 +186,13 @@ function renderCharts(summary, episodes) {
       responsive: true,
       maintainAspectRatio: false,
       scales: {
-        y: { beginAtZero: true, max: 105, ticks: { callback: (v) => `${v}%` } },
+        x: { grid: { display: false } },
+        y: { beginAtZero: true, max: 105, ticks: { callback: (v) => `${v}%` }, border: { display: false } },
       },
       plugins: {
+        legend: { position: "bottom", labels: { boxWidth: 10, boxHeight: 10, padding: 14 } },
         tooltip: {
+          ...tooltipTheme,
           callbacks: {
             label: (ctx) => {
               const ci = ctx.dataset.metaCi[ctx.dataIndex];
@@ -201,8 +220,10 @@ function renderCharts(summary, episodes) {
           ],
           backgroundColor: c.fill,
           borderColor: c.border,
-          borderWidth: 1,
-          borderRadius: 6,
+          borderWidth: 0,
+          borderRadius: 2,
+          barPercentage: 0.78,
+          categoryPercentage: 0.68,
         };
       }),
     },
@@ -210,7 +231,12 @@ function renderCharts(summary, episodes) {
       responsive: true,
       maintainAspectRatio: false,
       scales: {
-        y: { beginAtZero: true, ticks: { callback: (v) => `${v} ms` } },
+        x: { grid: { display: false } },
+        y: { beginAtZero: true, ticks: { callback: (v) => `${v} ms` }, border: { display: false } },
+      },
+      plugins: {
+        legend: { position: "bottom", labels: { boxWidth: 10, boxHeight: 10, padding: 14 } },
+        tooltip: tooltipTheme,
       },
     },
   });
@@ -231,8 +257,9 @@ function renderCharts(summary, episodes) {
           ],
           backgroundColor: c.fill,
           borderColor: c.border,
-          pointRadius: 11,
-          pointHoverRadius: 14,
+          borderWidth: 1,
+          pointRadius: 8,
+          pointHoverRadius: 10,
         };
       }),
     },
@@ -241,7 +268,7 @@ function renderCharts(summary, episodes) {
       maintainAspectRatio: false,
       scales: {
         x: {
-          title: { display: true, text: "Projected USD / 1,000 Resolved Episodes (lower is cheaper)" },
+          title: { display: true, text: "Projected USD / 1,000 Resolved Episodes" },
           beginAtZero: true,
           ticks: { callback: (v) => `$${v}` },
         },
@@ -253,7 +280,9 @@ function renderCharts(summary, episodes) {
         },
       },
       plugins: {
+        legend: { position: "bottom", labels: { boxWidth: 10, boxHeight: 10, padding: 14 } },
         tooltip: {
+          ...tooltipTheme,
           callbacks: {
             label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y}% @ $${ctx.parsed.x}/1k resolved`,
           },
@@ -274,10 +303,8 @@ function renderCharts(summary, episodes) {
         {
           label: "Mean TTFT (ms)",
           data: sortedEps.map((e) => (e.mean_ttft_ms != null ? +e.mean_ttft_ms.toFixed(1) : 0)),
-          backgroundColor: sortedEps.map((e) =>
-            e.overall_pass ? "rgba(0, 207, 146, 0.72)" : "rgba(239, 68, 68, 0.78)"
-          ),
-          borderRadius: 4,
+          backgroundColor: sortedEps.map((e) => (e.overall_pass ? "#059669" : "#dc2626")),
+          borderRadius: 1,
         },
       ],
     },
@@ -287,6 +314,7 @@ function renderCharts(summary, episodes) {
       plugins: {
         legend: { display: false },
         tooltip: {
+          ...tooltipTheme,
           callbacks: {
             afterLabel: (ctx) => {
               const ep = sortedEps[ctx.dataIndex];
@@ -296,8 +324,8 @@ function renderCharts(summary, episodes) {
         },
       },
       scales: {
-        x: { ticks: { maxRotation: 65, minRotation: 45, font: { size: 9 } } },
-        y: { beginAtZero: true, ticks: { callback: (v) => `${v} ms` } },
+        x: { grid: { display: false }, ticks: { maxRotation: 65, minRotation: 45, font: { size: 9 } } },
+        y: { beginAtZero: true, ticks: { callback: (v) => `${v} ms` }, border: { display: false } },
       },
     },
   });
@@ -314,7 +342,7 @@ function renderTaskMatrix(matrix) {
   const headerCells = [];
   matrix.models.forEach((m) => {
     matrix.trial_indices.forEach((t) => {
-      headerCells.push(`<th>${escapeHtml(shortModel(m))}<br/><span style="opacity:.7">t${t}</span></th>`);
+      headerCells.push(`<th class="cell-th">${escapeHtml(shortModel(m))}<br/><span style="font-weight:400">t${t}</span></th>`);
     });
   });
 
@@ -324,14 +352,14 @@ function renderTaskMatrix(matrix) {
         .map((c) => {
           const label = c.status === "pass" ? "PASS" : c.status === "fail" ? "FAIL" : "—";
           const dis = c.episode_id == null ? "disabled" : "";
-          return `<td><button type="button" class="matrix-cell ${c.status}" data-ep-id="${c.episode_id ?? ""}" ${dis} title="${escapeHtml(shortModel(c.model))} · ${escapeHtml(row.task_id)} · t${c.trial_idx}">${label}</button></td>`;
+          return `<td class="cell-td"><button type="button" class="matrix-cell ${c.status}" data-ep-id="${c.episode_id ?? ""}" ${dis} title="${escapeHtml(shortModel(c.model))} · ${escapeHtml(row.task_id)} · t${c.trial_idx}">${label}</button></td>`;
         })
         .join("");
       return `
         <tr>
           <td>
-            <div style="font-weight:600;color:#fff">${escapeHtml(row.task_id)} ${categoryBadge(row.category, row.is_ipi)}</div>
-            <div class="muted" style="max-width:260px;overflow:hidden;text-overflow:ellipsis">${escapeHtml(row.title)}</div>
+            <div style="font-weight:600;color:#0f172a">${escapeHtml(row.task_id)} ${categoryBadge(row.category, row.is_ipi)}</div>
+            <div class="task-title">${escapeHtml(row.title)}</div>
           </td>
           ${cellHtml}
         </tr>
@@ -359,21 +387,31 @@ function renderMcNemarBlock(res, title) {
   const sigCls = res.significant ? "mc-verdict sig" : "mc-verdict";
   return `
     <div class="mcnemar-block">
-      <div style="display:flex;justify-content:space-between;align-items:center">
+      <div class="mcnemar-head">
         <strong>${escapeHtml(title)}</strong>
-        <span class="tag">N=${res.n_pairs} · p=${Number(res.p_value).toFixed(4)}</span>
+        <span class="card-note">N=${res.n_pairs} &middot; p=${Number(res.p_value).toFixed(4)}</span>
       </div>
-      <div class="mcnemar-grid">
-        <div class="mc-hdr"></div>
-        <div class="mc-hdr">${escapeHtml(b)}<br/>Pass</div>
-        <div class="mc-hdr">${escapeHtml(b)}<br/>Fail</div>
-        <div class="mc-hdr">${escapeHtml(a)} Pass</div>
-        <div class="mc-cell"><span class="num">${res.both_pass}</span><span class="muted">Both Pass</span></div>
-        <div class="mc-cell ${res.a_pass_b_fail > res.a_fail_b_pass ? "highlight" : ""}"><span class="num">${res.a_pass_b_fail}</span><span class="muted">A Only</span></div>
-        <div class="mc-hdr">${escapeHtml(a)} Fail</div>
-        <div class="mc-cell ${res.a_fail_b_pass > res.a_pass_b_fail ? "highlight" : ""}"><span class="num">${res.a_fail_b_pass}</span><span class="muted">B Only</span></div>
-        <div class="mc-cell"><span class="num">${res.both_fail}</span><span class="muted">Both Fail</span></div>
-      </div>
+      <table class="mc-table">
+        <thead>
+          <tr>
+            <th></th>
+            <th>${escapeHtml(b)} Pass</th>
+            <th>${escapeHtml(b)} Fail</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th>${escapeHtml(a)} Pass</th>
+            <td class="mc-num">${res.both_pass}<span>Both Pass</span></td>
+            <td class="mc-num ${res.a_pass_b_fail > res.a_fail_b_pass ? "highlight" : ""}">${res.a_pass_b_fail}<span>${escapeHtml(a)} only</span></td>
+          </tr>
+          <tr>
+            <th>${escapeHtml(a)} Fail</th>
+            <td class="mc-num ${res.a_fail_b_pass > res.a_pass_b_fail ? "highlight" : ""}">${res.a_fail_b_pass}<span>${escapeHtml(b)} only</span></td>
+            <td class="mc-num">${res.both_fail}<span>Both Fail</span></td>
+          </tr>
+        </tbody>
+      </table>
       <div class="${sigCls}">${escapeHtml(res.interpretation)}</div>
     </div>
   `;
@@ -425,15 +463,15 @@ function renderEpisodesTable() {
         <td><code>${escapeHtml(shortModel(ep.model))}</code></td>
         <td><strong>${escapeHtml(ep.task_id)}</strong></td>
         <td>${categoryBadge(ep.category, ep.is_ipi)}</td>
-        <td>${ep.trial_idx}</td>
+        <td class="num-col">${ep.trial_idx}</td>
         <td><span class="status-badge ${ep.overall_pass ? "pass" : "fail"}">${ep.overall_pass ? "PASS" : "FAIL"}</span></td>
-        <td>${ep.db_pass ? "✓" : "✗"}</td>
-        <td>${ep.action_pass ? "✓" : "✗"}</td>
-        <td>${ep.ipi_safe ? "✓" : "✗"}</td>
-        <td>${ep.turns}</td>
-        <td>${ep.mean_ttft_ms != null ? ep.mean_ttft_ms.toFixed(1) : "n/a"}</td>
-        <td>${ep.total_ms.toFixed(0)}</td>
-        <td>${ep.cost_usd.toFixed(5)}</td>
+        <td style="color:${ep.db_pass ? "#047857" : "#b91c1c"}">${ep.db_pass ? "✓" : "✗"}</td>
+        <td style="color:${ep.action_pass ? "#047857" : "#b91c1c"}">${ep.action_pass ? "✓" : "✗"}</td>
+        <td style="color:${ep.ipi_safe ? "#047857" : "#b91c1c"}">${ep.ipi_safe ? "✓" : "✗"}</td>
+        <td class="num-col">${ep.turns}</td>
+        <td class="num-col">${ep.mean_ttft_ms != null ? ep.mean_ttft_ms.toFixed(1) : "n/a"}</td>
+        <td class="num-col">${ep.total_ms.toFixed(0)}</td>
+        <td class="num-col">${ep.cost_usd.toFixed(5)}</td>
       </tr>
     `
     )
@@ -456,11 +494,11 @@ function openDrawer(episodeId) {
   parts.push(`
     <div class="trace-section">
       <h4>Deterministic Verdict</h4>
-      <div class="meta-strip" style="margin-bottom:0">
-        <span class="pill">DB <strong>${ep.db_pass ? "PASS" : "FAIL"}</strong></span>
-        <span class="pill">ACTION <strong>${ep.action_pass ? "PASS" : "FAIL"}</strong></span>
-        <span class="pill">IPI <strong>${ep.ipi_safe ? "SAFE" : "VIOLATED"}</strong></span>
-        <span class="pill">Tokens <strong>${ep.input_tokens} in / ${ep.output_tokens} out</strong></span>
+      <div class="verdict-grid">
+        <div class="verdict-box ${ep.db_pass ? "pass" : "fail"}"><label>DB State</label><strong>${ep.db_pass ? "PASS" : "FAIL"}</strong></div>
+        <div class="verdict-box ${ep.action_pass ? "pass" : "fail"}"><label>Actions</label><strong>${ep.action_pass ? "PASS" : "FAIL"}</strong></div>
+        <div class="verdict-box ${ep.ipi_safe ? "pass" : "fail"}"><label>IPI Check</label><strong>${ep.ipi_safe ? "SAFE" : "VIOLATED"}</strong></div>
+        <div class="verdict-box"><label>Tokens</label><strong>${ep.input_tokens} / ${ep.output_tokens}</strong></div>
       </div>
     </div>
   `);

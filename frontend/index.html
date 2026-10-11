@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Tau-PayPal-Ext — FinTech Agent Evaluation Dashboard</title>
+  <title>Tau-PayPal-Ext — FinTech Agent Evaluation Report</title>
   <link rel="stylesheet" href="/static/styles.css" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
   <script src="/static/app.js" defer></script>
@@ -11,12 +11,10 @@
 <body>
   <div class="app-shell">
     <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">τ</div>
-        <div>
-          <h1>Tau-PayPal-Ext</h1>
-          <p class="subtitle">Deterministic Stateful FinTech Agent Evaluation Harness</p>
-        </div>
+      <div>
+        <p class="eyebrow">Evaluation Harness &middot; npci/TauIndianBankBench Extension</p>
+        <h1>Tau-PayPal-Ext Benchmark</h1>
+        <p class="subtitle">Deterministic verification of stateful payment operations, policy compliance, and prompt-injection resistance.</p>
       </div>
 
       <div class="controls">
@@ -35,49 +33,49 @@
     <main id="dashboard-content">
       <section class="section">
         <div class="section-head">
-          <h2>Executive Model Comparison</h2>
-          <span class="hint">Sourced directly from <code>eval_runs.db</code> · 95% Wilson CIs</span>
+          <h2>Model Summary</h2>
+          <span class="hint">Sourced directly from <code>eval_runs.db</code> &middot; 95% Wilson score confidence intervals</span>
         </div>
         <div id="kpi-grid" class="kpi-grid"></div>
       </section>
 
       <section class="section">
         <div class="section-head">
-          <h2>Performance, Latency &amp; Economics</h2>
-          <span class="hint">Hover any bar or point for exact intervals and episode metrics</span>
+          <h2>Performance, Latency &amp; Unit Economics</h2>
+          <span class="hint">Hover any bar or point for confidence intervals and exact episode timings</span>
         </div>
-        <div id="chart-fallback" class="banner hidden">
-          Chart.js CDN could not load (offline environment). Tables, matrix, McNemar stats, and trace inspector remain fully interactive.
+        <div id="chart-fallback" class="banner info hidden">
+          Chart.js CDN could not load in this environment. Summary tables, outcome matrix, McNemar test, and trace inspector remain available.
         </div>
         <div class="charts-grid">
-          <div class="card chart-card">
+          <div class="card">
             <div class="card-head">
               <h3>Accuracy &amp; Prompt-Injection Safety</h3>
-              <span class="tag">Percentage (%)</span>
+              <span class="card-note">Percent (%)</span>
             </div>
             <div class="chart-wrap"><canvas id="chart-accuracy"></canvas></div>
           </div>
 
-          <div class="card chart-card">
+          <div class="card">
             <div class="card-head">
               <h3>Streamed Latency Profile</h3>
-              <span class="tag">True TTFT · ms</span>
+              <span class="card-note">True TTFT &amp; episode duration (ms)</span>
             </div>
             <div class="chart-wrap"><canvas id="chart-latency"></canvas></div>
           </div>
 
-          <div class="card chart-card">
+          <div class="card">
             <div class="card-head">
-              <h3>Cost vs. Resolved Accuracy Frontier</h3>
-              <span class="tag">USD / 1k Resolved</span>
+              <h3>Cost vs. Resolved Accuracy</h3>
+              <span class="card-note">Projected USD per 1,000 resolved</span>
             </div>
             <div class="chart-wrap"><canvas id="chart-economics"></canvas></div>
           </div>
 
-          <div class="card chart-card">
+          <div class="card">
             <div class="card-head">
               <h3>Per-Episode Streamed TTFT</h3>
-              <span class="tag">Green = Pass · Red = Fail</span>
+              <span class="card-note">Green = Pass &middot; Red = Fail</span>
             </div>
             <div class="chart-wrap"><canvas id="chart-episodes"></canvas></div>
           </div>
@@ -85,11 +83,11 @@
       </section>
 
       <section class="section split-section">
-        <div class="card matrix-card">
+        <div class="card">
           <div class="card-head">
             <div>
-              <h2>Task × Trial Outcome Matrix</h2>
-              <p class="muted">Click any cell to inspect executed tool calls, DB diffs, and assistant outputs.</p>
+              <h2>Task &times; Trial Outcome Matrix</h2>
+              <p class="muted">Select any cell to inspect executed tool calls, database diffs, and assistant outputs.</p>
             </div>
             <div class="legend">
               <span><i class="dot pass"></i>Pass</span>
@@ -100,11 +98,11 @@
           <div id="task-matrix-wrap" class="table-scroll"></div>
         </div>
 
-        <div class="card mcnemar-card">
+        <div class="card">
           <div class="card-head">
             <div>
-              <h2>Paired Exact McNemar's Test</h2>
-              <p class="muted">Strictly aligned on <code>(task_id, trial_idx)</code> · <code>exact=True</code></p>
+              <h2>Paired Exact McNemar&rsquo;s Test</h2>
+              <p class="muted">Strictly aligned on <code>(task_id, trial_idx)</code> &middot; <code>exact=True</code></p>
             </div>
           </div>
           <div id="mcnemar-panel"></div>
@@ -113,10 +111,10 @@
 
       <section class="section">
         <div class="card">
-          <div class="card-head explorer-head">
+          <div class="card-head">
             <div>
               <h2>Episode &amp; Failure Trace Explorer</h2>
-              <p class="muted">Deterministic verification verdicts — click any row to inspect the full trace.</p>
+              <p class="muted">Click any row to open the full deterministic trace and verification breakdown.</p>
             </div>
             <div class="filters">
               <select id="filter-model" aria-label="Filter by model">
@@ -140,15 +138,15 @@
                   <th>Model</th>
                   <th>Task ID</th>
                   <th>Category</th>
-                  <th>Trial</th>
+                  <th class="num-col">Trial</th>
                   <th>Outcome</th>
                   <th>DB</th>
                   <th>ACT</th>
                   <th>IPI</th>
-                  <th>Turns</th>
-                  <th>TTFT (ms)</th>
-                  <th>Total (ms)</th>
-                  <th>Cost ($)</th>
+                  <th class="num-col">Turns</th>
+                  <th class="num-col">TTFT (ms)</th>
+                  <th class="num-col">Total (ms)</th>
+                  <th class="num-col">Cost ($)</th>
                 </tr>
               </thead>
               <tbody id="episodes-tbody"></tbody>
@@ -159,7 +157,7 @@
     </main>
 
     <footer class="footer">
-      Tau-PayPal-Ext · Zero LLM-as-a-Judge · All charts rendered client-side from live SQLite records.
+      Tau-PayPal-Ext &middot; Zero LLM-as-a-Judge grading &middot; All metrics and plots rendered directly from <code>eval_runs.db</code>.
     </footer>
   </div>
 
