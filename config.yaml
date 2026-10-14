@@ -4,6 +4,13 @@ groq:
   max_retries: 6
   timeout_seconds: 120
 
+coarena:
+  base_url: "https://coarena.ai/api/v1"
+  anthropic_base_url: "https://coarena.ai/api"
+  max_concurrency: 2
+  max_retries: 6
+  timeout_seconds: 120
+
 models:
   candidate_a:
     id: "openai/gpt-oss-20b"

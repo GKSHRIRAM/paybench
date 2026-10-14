@@ -11,10 +11,17 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+import httpx
+from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from extensions.coarena_adapter import (
+    DEFAULT_COARENA_BASE_URL,
+    list_coarena_models,
+    submit_coarena_feedback,
+)
+from extensions.config import get_coarena_api_key
 from extensions.report import _read_upstream_commit
 from extensions.stats import compute_model_metrics, compute_paired_mcnemar
 from extensions.storage import EvalStorage
@@ -294,5 +301,40 @@ def create_app(
                 }
             )
         return {"run_id": run_id, "count": len(episodes), "episodes": episodes}
+
+    @app.get("/api/providers/coarena/models")
+    def coarena_models_endpoint() -> Dict[str, Any]:
+        try:
+            api_key = get_coarena_api_key(required=True)
+            assert api_key is not None
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            models = list_coarena_models(api_key=api_key, base_url=DEFAULT_COARENA_BASE_URL)
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Coarena API error: {exc}") from exc
+        return {
+            "provider": "coarena",
+            "base_url": DEFAULT_COARENA_BASE_URL,
+            "count": len(models),
+            "models": models,
+        }
+
+    @app.post("/api/providers/coarena/feedback")
+    def coarena_feedback_endpoint(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+        try:
+            api_key = get_coarena_api_key(required=True)
+            assert api_key is not None
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            result = submit_coarena_feedback(
+                api_key=api_key,
+                payload=payload,
+                base_url=DEFAULT_COARENA_BASE_URL,
+            )
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Coarena feedback API error: {exc}") from exc
+        return {"provider": "coarena", "ok": True, "response": result}
 
     return app

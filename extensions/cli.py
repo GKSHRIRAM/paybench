@@ -12,7 +12,14 @@ from typing import Any, Dict, List, Optional
 
 import typer
 
-from extensions.config import BenchmarkConfig, ModelPricing, get_groq_api_key, load_config
+from extensions.coarena_adapter import CoarenaAdapter, list_coarena_models
+from extensions.config import (
+    BenchmarkConfig,
+    ModelPricing,
+    get_coarena_api_key,
+    get_provider_api_key,
+    load_config,
+)
 from extensions.custom_tasks.sandbox import TOOL_SCHEMAS, PaymentSandbox
 from extensions.custom_tasks.verifiers import verify_episode
 from extensions.groq_adapter import GroqAdapter
@@ -234,13 +241,14 @@ def validate(
 async def _run_suite_async(
     *,
     cfg: BenchmarkConfig,
+    provider: str,
     suite: str,
     selected_models: List[ModelPricing],
     k_trials: int,
     run_id: str,
     generate_report_after: bool,
 ) -> None:
-    api_key = get_groq_api_key(required=True)
+    api_key = get_provider_api_key(provider, required=True)
     assert api_key is not None
 
     storage = EvalStorage(cfg.evaluation.db_path)
@@ -251,7 +259,10 @@ async def _run_suite_async(
         k_trials=k_trials,
     )
 
-    adapter = GroqAdapter(api_key=api_key, groq_config=cfg.groq)
+    if provider == "coarena":
+        adapter: GroqAdapter = CoarenaAdapter(api_key=api_key, coarena_config=cfg.coarena)
+    else:
+        adapter = GroqAdapter(api_key=api_key, groq_config=cfg.groq)
     try:
         custom_tasks: List[Dict[str, Any]] = []
         if suite in ("all", "custom"):
@@ -335,20 +346,51 @@ async def _run_suite_async(
 @app.command()
 def run(
     suite: str = typer.Option("all", "--suite", help="Suite to run: all | custom | upstream"),
-    models: Optional[str] = typer.Option(None, "--models", help="Comma-separated model keys or IDs (default: candidate_a,candidate_b)"),
+    provider: str = typer.Option("groq", "--provider", help="Model API provider: groq | coarena"),
+    models: Optional[str] = typer.Option(None, "--models", help="Comma-separated model keys or IDs (default: candidate_a,candidate_b for groq)"),
     k: Optional[int] = typer.Option(None, "--k", help="Trials per task (defaults to config.yaml)"),
     run_id: Optional[str] = typer.Option(None, "--run-id", help="Explicit run_id (resumes skipped episodes)"),
     config: str = typer.Option("config.yaml", "--config", "-c", help="Path to config.yaml"),
     no_report: bool = typer.Option(False, "--no-report", help="Skip generating BENCHMARK_REPORT.md"),
 ) -> None:
-    """Execute paired multi-trial evaluations against GroqCloud and persist to SQLite."""
+    """Execute paired multi-trial evaluations against GroqCloud or Coarena Labs."""
     if suite not in ("all", "custom", "upstream"):
         raise typer.BadParameter("suite must be one of: all, custom, upstream")
+    normalized_provider = provider.strip().lower()
+    if normalized_provider not in ("groq", "coarena"):
+        raise typer.BadParameter("provider must be one of: groq, coarena")
 
     cfg = load_config(config)
     k_trials = k if k is not None else cfg.evaluation.k_trials
     if models:
-        selected_models = [cfg.get_model(item.strip()) for item in models.split(",") if item.strip()]
+        selected_models = []
+        for item in models.split(","):
+            token = item.strip()
+            if not token:
+                continue
+            try:
+                selected_models.append(cfg.get_model(token))
+            except KeyError:
+                if normalized_provider == "coarena":
+                    selected_models.append(
+                        ModelPricing(
+                            id=token,
+                            label=token,
+                            provider="coarena",
+                            input_per_1m_usd=0.0,
+                            output_per_1m_usd=0.0,
+                        )
+                    )
+                else:
+                    raise
+    elif normalized_provider == "coarena":
+        configured_coarena = [m for m in cfg.models.values() if m.provider == "coarena"]
+        if not configured_coarena:
+            raise typer.BadParameter(
+                "No Coarena models configured in config.yaml. Pass --models <id1,id2> "
+                "(check available IDs with `python -m extensions.cli coarena-models`)."
+            )
+        selected_models = configured_coarena
     else:
         selected_models = cfg.candidate_models()
 
@@ -356,6 +398,7 @@ def run(
     asyncio.run(
         _run_suite_async(
             cfg=cfg,
+            provider=normalized_provider,
             suite=suite,
             selected_models=selected_models,
             k_trials=k_trials,
@@ -363,6 +406,21 @@ def run(
             generate_report_after=not no_report,
         )
     )
+
+
+@app.command(name="coarena-models")
+def coarena_models(
+    config: str = typer.Option("config.yaml", "--config", "-c", help="Path to config.yaml"),
+) -> None:
+    """List available free model IDs from Coarena Labs (https://coarena.ai/api/v1/models)."""
+    cfg = load_config(config)
+    api_key = get_coarena_api_key(required=True)
+    assert api_key is not None
+    models = list_coarena_models(api_key=api_key, base_url=cfg.coarena.base_url)
+    typer.echo(f"Found {len(models)} models at {cfg.coarena.base_url}/models:")
+    for item in models:
+        mid = item.get("id") if isinstance(item, dict) else str(item)
+        typer.echo(f"  - {mid}")
 
 
 @app.command()

@@ -20,9 +20,18 @@ class GroqConfig(BaseModel):
     timeout_seconds: float = Field(default=120.0, gt=0)
 
 
+class CoarenaConfig(BaseModel):
+    base_url: str = "https://coarena.ai/api/v1"
+    anthropic_base_url: str = "https://coarena.ai/api"
+    max_concurrency: int = Field(default=2, ge=1, le=2)
+    max_retries: int = Field(default=6, ge=0)
+    timeout_seconds: float = Field(default=120.0, gt=0)
+
+
 class ModelPricing(BaseModel):
     id: str
     label: str | None = None
+    provider: str = "groq"
     input_per_1m_usd: float = Field(default=0.0, ge=0.0)
     output_per_1m_usd: float = Field(default=0.0, ge=0.0)
 
@@ -44,6 +53,7 @@ class EvaluationConfig(BaseModel):
 
 class BenchmarkConfig(BaseModel):
     groq: GroqConfig = Field(default_factory=GroqConfig)
+    coarena: CoarenaConfig = Field(default_factory=CoarenaConfig)
     models: Dict[str, ModelPricing]
     evaluation: EvaluationConfig = Field(default_factory=EvaluationConfig)
 
@@ -81,3 +91,23 @@ def get_groq_api_key(required: bool = True) -> str | None:
             "Set it in your environment or .env file."
         )
     return key
+
+
+def get_coarena_api_key(required: bool = True) -> str | None:
+    load_dotenv()
+    key = os.getenv("COARENA_API_KEY")
+    if required and (not key or key.strip() == "" or key.startswith("your_coarena_")):
+        raise RuntimeError(
+            "COARENA_API_KEY is missing or still set to the placeholder value. "
+            "Set it in your environment or .env file."
+        )
+    return key
+
+
+def get_provider_api_key(provider: str, required: bool = True) -> str | None:
+    normalized = provider.strip().lower()
+    if normalized == "groq":
+        return get_groq_api_key(required=required)
+    if normalized == "coarena":
+        return get_coarena_api_key(required=required)
+    raise ValueError(f"Unsupported provider: {provider!r}. Expected 'groq' or 'coarena'.")
