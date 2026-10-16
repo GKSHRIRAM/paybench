@@ -6,6 +6,7 @@ const state = {
   episodes: [],
   episodesById: new Map(),
   charts: {},
+  pollTimer: null,
 };
 
 // Restrained financial editorial palette (Navy & Steel Blue)
@@ -586,11 +587,141 @@ async function bootstrap() {
   }
 }
 
+async function fetchProviderModels(provider, autoFillDefaults = false) {
+  const statusEl = $("provider-status");
+  statusEl.textContent = `Loading ${provider} models...`;
+  try {
+    const data = await fetchJson(`/api/providers/${encodeURIComponent(provider)}/models`);
+    const ids = (data.models || []).map((m) => (typeof m === "string" ? m : m.id)).filter(Boolean);
+    $("provider-models-list").innerHTML = ids
+      .map((id) => `<option value="${escapeHtml(id)}"></option>`)
+      .join("");
+    statusEl.textContent = `${data.count} models available on ${provider}`;
+    if (autoFillDefaults && data.defaults && data.defaults.length) {
+      $("model-a-input").value = data.defaults[0] || "";
+      $("model-b-input").value = data.defaults[1] || "";
+    }
+  } catch (err) {
+    $("provider-models-list").innerHTML = "";
+    statusEl.textContent = `${provider}: ${err.message}`;
+    if (autoFillDefaults && provider === "coarena") {
+      $("model-a-input").value = "";
+      $("model-b-input").value = "";
+    }
+  }
+}
+
+function stopPolling() {
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+}
+
+function renderJob(job) {
+  $("job-panel").classList.remove("hidden");
+  const badge = $("job-status-badge");
+  const status = String(job.status || "running");
+  badge.textContent = status.replaceAll("_", " ").toUpperCase();
+  badge.className = "status-badge";
+  if (status === "completed") badge.classList.add("pass");
+  else if (status === "failed") badge.classList.add("fail");
+  else if (status === "rate_limited") badge.classList.add("rate_limited");
+  else badge.classList.add("running");
+
+  $("job-run-label").textContent = `${job.run_id} (${job.provider})`;
+  const total = Number(job.total_episodes || 0);
+  const done = Number(job.completed_episodes || 0);
+  const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+  $("job-progress-text").textContent = `${done} / ${total} episodes (${job.passed_episodes || 0} passed)`;
+  $("job-progress-bar").style.width = `${pct}%`;
+
+  const logsEl = $("job-logs");
+  logsEl.textContent = (job.logs || []).join("\n");
+  logsEl.scrollTop = logsEl.scrollHeight;
+}
+
+async function pollJob(jobId) {
+  stopPolling();
+  const btn = $("start-run-btn");
+  btn.disabled = true;
+
+  const tick = async () => {
+    try {
+      const job = await fetchJson(`/api/jobs/${encodeURIComponent(jobId)}`);
+      renderJob(job);
+      if (job.status !== "running") {
+        stopPolling();
+        btn.disabled = false;
+        if (job.completed_episodes > 0) {
+          state.runId = job.run_id;
+          await bootstrap();
+        }
+      }
+    } catch (err) {
+      stopPolling();
+      btn.disabled = false;
+      showBanner(`Lost connection while polling job: ${err.message}`);
+    }
+  };
+
+  await tick();
+  if (state.pollTimer === null && btn.disabled) {
+    state.pollTimer = setInterval(tick, 2000);
+  }
+}
+
+async function handleStartRun(event) {
+  event.preventDefault();
+  showBanner("");
+  const provider = $("provider-select").value;
+  const model_a = $("model-a-input").value.trim();
+  const model_b_raw = $("model-b-input").value.trim();
+  const model_b = model_b_raw || null;
+  const suite = $("suite-select").value;
+  const k_trials = Number($("k-select").value);
+
+  if (!model_a) {
+    showBanner("Please enter a Model A ID before starting a run.");
+    return;
+  }
+  if (model_b && model_a === model_b) {
+    showBanner("Model A and Model B must be different models.");
+    return;
+  }
+
+  const btn = $("start-run-btn");
+  btn.disabled = true;
+  try {
+    const resp = await fetch("/api/runs/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider, model_a, model_b, suite, k_trials }),
+    });
+    const body = await resp.json();
+    if (!resp.ok) {
+      throw new Error(body.detail || `${resp.status} ${resp.statusText}`);
+    }
+    renderJob(body);
+    await pollJob(body.job_id);
+  } catch (err) {
+    btn.disabled = false;
+    showBanner(`Could not start benchmark run: ${err.message}`);
+  }
+}
+
 window.addEventListener("DOMContentLoaded", () => {
   $("run-select").addEventListener("change", (e) => {
     if (e.target.value) loadRun(e.target.value);
   });
   $("refresh-btn").addEventListener("click", () => bootstrap());
+  $("provider-select").addEventListener("change", (e) => {
+    fetchProviderModels(e.target.value, true);
+  });
+  $("fetch-models-btn").addEventListener("click", () => {
+    fetchProviderModels($("provider-select").value, false);
+  });
+  $("runner-form").addEventListener("submit", handleStartRun);
   $("filter-model").addEventListener("change", renderEpisodesTable);
   $("filter-status").addEventListener("change", renderEpisodesTable);
   $("filter-ipi").addEventListener("change", renderEpisodesTable);
@@ -599,5 +730,6 @@ window.addEventListener("DOMContentLoaded", () => {
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") closeDrawer();
   });
+  fetchProviderModels($("provider-select").value, false);
   bootstrap();
 });

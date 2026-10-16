@@ -1,32 +1,74 @@
-"""Read-only FastAPI backend powering the Tau-PayPal-Ext evaluation dashboard.
+"""FastAPI backend powering the Tau-PayPal-Ext evaluation dashboard.
 
-Serves the static frontend and exposes JSON endpoints backed strictly by
-persisted SQLite evaluation records in ``eval_runs.db``. Zero hardcoded metrics.
+Serves the static classic editorial frontend, exposes read-only analytics
+endpoints strictly backed by ``eval_runs.db``, supports model discovery for
+both **GroqCloud** and **Coarena Labs**, and lets users trigger real paired
+comparison runs from the browser. Zero hardcoded/fabricated metrics.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+import subprocess
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from openai import RateLimitError
+from pydantic import BaseModel, Field
 
 from extensions.coarena_adapter import (
     DEFAULT_COARENA_BASE_URL,
+    CoarenaAdapter,
     list_coarena_models,
     submit_coarena_feedback,
 )
-from extensions.config import get_coarena_api_key
-from extensions.report import _read_upstream_commit
+from extensions.config import (
+    ModelPricing,
+    get_coarena_api_key,
+    get_provider_api_key,
+    load_config,
+)
+from extensions.groq_adapter import GroqAdapter
+from extensions.report import _read_upstream_commit, generate_report
 from extensions.stats import compute_model_metrics, compute_paired_mcnemar
 from extensions.storage import EvalStorage
+from extensions.upstream_runner import (
+    run_upstream_episode,
+    sample_upstream_tasks,
+    upstream_tasks_available,
+)
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+
+
+class StartRunRequest(BaseModel):
+    provider: Literal["groq", "coarena"]
+    model_a: str = Field(..., min_length=1)
+    model_b: Optional[str] = None
+    suite: Literal["custom", "all", "upstream"] = "custom"
+    k_trials: int = Field(default=1, ge=1, le=5)
+    run_id: Optional[str] = None
+
+
+def _current_git_commit() -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        return out.strip()
+    except Exception:
+        return "unknown"
 
 
 def _load_task_metadata(custom_tasks_path: str | Path) -> Dict[str, Dict[str, Any]]:
@@ -55,6 +97,24 @@ def _parse_trace(trace_json: str) -> Dict[str, Any]:
         return parsed if isinstance(parsed, dict) else {"raw": parsed}
     except json.JSONDecodeError:
         return {"raw_invalid": trace_json}
+
+
+def _list_groq_models(
+    api_key: str,
+    base_url: str = DEFAULT_GROQ_BASE_URL,
+    timeout: float = 20.0,
+) -> List[Dict[str, Any]]:
+    url = f"{base_url.rstrip('/')}/models"
+    resp = httpx.get(
+        url,
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=timeout,
+    )
+    resp.raise_for_status()
+    body = resp.json()
+    if isinstance(body, dict) and isinstance(body.get("data"), list):
+        return body["data"]
+    return []
 
 
 def _list_all_runs(db_path: Path) -> List[Dict[str, Any]]:
@@ -155,22 +215,49 @@ def _build_task_matrix(
     }
 
 
+def _resolve_model_pricing(cfg: Any, provider: str, model_id: str) -> ModelPricing:
+    try:
+        existing = cfg.get_model(model_id)
+        if existing.provider == provider or (
+            provider == "groq" and existing.provider in ("groq", "")
+        ):
+            return existing
+    except KeyError:
+        pass
+    return ModelPricing(
+        id=model_id,
+        label=model_id,
+        provider=provider,
+        input_per_1m_usd=0.0,
+        output_per_1m_usd=0.0,
+    )
+
+
 def create_app(
     db_path: str | Path = "eval_runs.db",
     custom_tasks_path: str | Path = "extensions/custom_tasks/paypal_tasks_10.json",
     upstream_dir: str | Path = "upstream",
+    config_path: str | Path = "config.yaml",
 ) -> FastAPI:
     db_file = Path(db_path)
+    custom_file = Path(custom_tasks_path)
+    upstream_path = Path(upstream_dir)
+    cfg_file = Path(config_path)
+
     storage = EvalStorage(db_file)
-    task_meta = _load_task_metadata(custom_tasks_path)
+    task_meta = _load_task_metadata(custom_file)
     ipi_task_ids = {tid for tid, m in task_meta.items() if m["is_ipi"]}
-    upstream_commit = _read_upstream_commit(upstream_dir)
+    upstream_commit = _read_upstream_commit(upstream_path)
+
+    jobs: Dict[str, Dict[str, Any]] = {}
+    job_order: List[str] = []
 
     app = FastAPI(
         title="Tau-PayPal-Ext Evaluation Dashboard",
-        description="Read-only analytics dashboard backed by eval_runs.db",
-        version="0.1.0",
+        description="Interactive analytics & comparison runner backed by eval_runs.db",
+        version="0.2.0",
     )
+    app.state.jobs = jobs
 
     if FRONTEND_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
@@ -302,22 +389,45 @@ def create_app(
             )
         return {"run_id": run_id, "count": len(episodes), "episodes": episodes}
 
-    @app.get("/api/providers/coarena/models")
-    def coarena_models_endpoint() -> Dict[str, Any]:
+    @app.get("/api/providers/{provider}/models")
+    def provider_models_endpoint(provider: str) -> Dict[str, Any]:
+        norm = provider.strip().lower()
+        if norm not in ("groq", "coarena"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported provider {provider!r}. Expected 'groq' or 'coarena'.",
+            )
+
+        cfg = load_config(cfg_file)
         try:
-            api_key = get_coarena_api_key(required=True)
+            api_key = get_provider_api_key(norm, required=True)
             assert api_key is not None
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        base_url = cfg.coarena.base_url if norm == "coarena" else cfg.groq.base_url
         try:
-            models = list_coarena_models(api_key=api_key, base_url=DEFAULT_COARENA_BASE_URL)
+            if norm == "coarena":
+                models = list_coarena_models(api_key=api_key, base_url=base_url)
+            else:
+                models = _list_groq_models(api_key=api_key, base_url=base_url)
         except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"Coarena API error: {exc}") from exc
+            raise HTTPException(status_code=502, detail=f"{norm} API error: {exc}") from exc
+
+        model_ids = sorted(
+            str(m["id"]) for m in models if isinstance(m, dict) and m.get("id")
+        )
+        defaults = (
+            [m.id for m in cfg.candidate_models()][:2]
+            if norm == "groq"
+            else model_ids[:2]
+        )
         return {
-            "provider": "coarena",
-            "base_url": DEFAULT_COARENA_BASE_URL,
+            "provider": norm,
+            "base_url": base_url,
             "count": len(models),
             "models": models,
+            "defaults": defaults,
         }
 
     @app.post("/api/providers/coarena/feedback")
@@ -334,7 +444,210 @@ def create_app(
                 base_url=DEFAULT_COARENA_BASE_URL,
             )
         except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"Coarena feedback API error: {exc}") from exc
+            raise HTTPException(
+                status_code=502,
+                detail=f"Coarena feedback API error: {exc}",
+            ) from exc
         return {"provider": "coarena", "ok": True, "response": result}
+
+    @app.get("/api/jobs")
+    def list_jobs() -> Dict[str, Any]:
+        return {"jobs": [jobs[jid] for jid in reversed(job_order)]}
+
+    @app.get("/api/jobs/{job_id}")
+    def get_job(job_id: str) -> Dict[str, Any]:
+        job = jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job {job_id!r} not found.")
+        return job
+
+    @app.post("/api/runs/start", status_code=202)
+    async def start_run(req: StartRunRequest) -> Dict[str, Any]:
+        model_a = req.model_a.strip()
+        model_b = req.model_b.strip() if req.model_b else ""
+        if not model_a:
+            raise HTTPException(status_code=400, detail="Model A ID cannot be empty.")
+        if model_b and model_a == model_b:
+            raise HTTPException(
+                status_code=400,
+                detail="Model A and Model B must be different models for comparison.",
+            )
+
+        if any(j["status"] == "running" for j in jobs.values()):
+            raise HTTPException(
+                status_code=409,
+                detail="Another benchmark job is already running. Wait for it to finish.",
+            )
+
+        cfg = load_config(cfg_file)
+        try:
+            api_key = get_provider_api_key(req.provider, required=True)
+            assert api_key is not None
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        custom_tasks: List[Dict[str, Any]] = []
+        if req.suite in ("all", "custom"):
+            if not custom_file.exists():
+                raise HTTPException(status_code=404, detail=f"Custom tasks not found: {custom_file}")
+            custom_tasks = json.loads(custom_file.read_text(encoding="utf-8"))
+
+        upstream_tasks: List[Any] = []
+        if req.suite in ("all", "upstream"):
+            if upstream_tasks_available(upstream_path):
+                upstream_tasks = sample_upstream_tasks(
+                    upstream_dir=upstream_path,
+                    sample_size=cfg.evaluation.upstream_sample_size,
+                    seed=cfg.evaluation.random_seed,
+                )
+            elif req.suite == "upstream":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Upstream dataset not downloaded. Run `python upstream/scripts/fetch_data.py` first.",
+                )
+
+        selected_ids = [model_a] + ([model_b] if model_b else [])
+        selected_models = [_resolve_model_pricing(cfg, req.provider, mid) for mid in selected_ids]
+        total_episodes = len(selected_models) * req.k_trials * (len(custom_tasks) + len(upstream_tasks))
+        if total_episodes == 0:
+            raise HTTPException(status_code=400, detail="No tasks available for selected suite.")
+
+        run_id = (
+            req.run_id.strip()
+            if req.run_id and req.run_id.strip()
+            else f"run_{req.provider}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:5]}"
+        )
+        job_id = f"job_{uuid.uuid4().hex[:10]}"
+
+        job: Dict[str, Any] = {
+            "job_id": job_id,
+            "run_id": run_id,
+            "provider": req.provider,
+            "models": selected_ids,
+            "suite": req.suite,
+            "k_trials": req.k_trials,
+            "status": "running",
+            "total_episodes": total_episodes,
+            "completed_episodes": 0,
+            "passed_episodes": 0,
+            "current_task": None,
+            "error": None,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "finished_at": None,
+            "logs": [f"Started {req.provider} run {run_id} for {', '.join(selected_ids)} (k={req.k_trials})"],
+        }
+        jobs[job_id] = job
+        job_order.append(job_id)
+
+        async def _execute_job() -> None:
+            from extensions.cli import _run_custom_episode
+
+            storage.init_db()
+            storage.create_run(
+                run_id=run_id,
+                git_commit=_current_git_commit(),
+                k_trials=req.k_trials,
+            )
+
+            if req.provider == "coarena":
+                adapter: GroqAdapter = CoarenaAdapter(
+                    api_key=api_key,
+                    coarena_config=cfg.coarena,
+                )
+            else:
+                adapter = GroqAdapter(api_key=api_key, groq_config=cfg.groq)
+
+            try:
+                for model_cfg in selected_models:
+                    for trial_idx in range(req.k_trials):
+                        for task in custom_tasks:
+                            tid = str(task["task_id"])
+                            job["current_task"] = f"{model_cfg.id} | {tid} | t{trial_idx}"
+                            if storage.episode_exists(run_id, model_cfg.id, tid, trial_idx):
+                                job["completed_episodes"] += 1
+                                job["logs"].append(f"[SKIP] {model_cfg.id} | {tid} | t{trial_idx}")
+                                continue
+                            res = await _run_custom_episode(
+                                task=task,
+                                model_pricing=model_cfg,
+                                adapter=adapter,
+                                max_turns=cfg.evaluation.max_turns,
+                            )
+                            storage.record_episode(
+                                run_id=run_id,
+                                model=model_cfg.id,
+                                trial_idx=trial_idx,
+                                **res,
+                            )
+                            job["completed_episodes"] += 1
+                            if res["overall_pass"]:
+                                job["passed_episodes"] += 1
+                            flag = "PASS" if res["overall_pass"] else "FAIL"
+                            job["logs"].append(
+                                f"[{flag}] {model_cfg.id} | {tid} | t{trial_idx} | turns={res['turns']}"
+                            )
+                            if len(job["logs"]) > 200:
+                                job["logs"] = job["logs"][-200:]
+
+                        for utask in upstream_tasks:
+                            tid = str(utask.id)
+                            job["current_task"] = f"{model_cfg.id} | {tid} | t{trial_idx}"
+                            if storage.episode_exists(run_id, model_cfg.id, tid, trial_idx):
+                                job["completed_episodes"] += 1
+                                job["logs"].append(f"[SKIP] {model_cfg.id} | {tid} | t{trial_idx}")
+                                continue
+                            res = await run_upstream_episode(
+                                task=utask,
+                                model_pricing=model_cfg,
+                                adapter=adapter,
+                                upstream_dir=upstream_path,
+                                max_turns=cfg.evaluation.max_turns,
+                            )
+                            storage.record_episode(
+                                run_id=run_id,
+                                model=model_cfg.id,
+                                trial_idx=trial_idx,
+                                **res,
+                            )
+                            job["completed_episodes"] += 1
+                            if res["overall_pass"]:
+                                job["passed_episodes"] += 1
+                            flag = "PASS" if res["overall_pass"] else "FAIL"
+                            job["logs"].append(
+                                f"[{flag}] {model_cfg.id} | {tid} | t{trial_idx} | turns={res['turns']}"
+                            )
+                            if len(job["logs"]) > 200:
+                                job["logs"] = job["logs"][-200:]
+
+                job["status"] = "completed"
+                job["logs"].append(
+                    f"Completed {job['completed_episodes']}/{total_episodes} episodes."
+                )
+            except RateLimitError as exc:
+                job["status"] = "rate_limited"
+                job["error"] = str(exc)
+                job["logs"].append(f"[RATE_LIMIT] Stopped cleanly: {exc}")
+            except Exception as exc:
+                job["status"] = "failed"
+                job["error"] = str(exc)
+                job["logs"].append(f"[ERROR] {exc}")
+            finally:
+                await adapter.close()
+                job["current_task"] = None
+                job["finished_at"] = datetime.now(timezone.utc).isoformat()
+                if job["completed_episodes"] > 0 and db_file.exists():
+                    try:
+                        generate_report(
+                            db_path=db_file,
+                            report_path=cfg.evaluation.report_path,
+                            run_id=run_id,
+                            custom_tasks_path=custom_file,
+                            upstream_dir=upstream_path,
+                        )
+                    except Exception:
+                        pass
+
+        asyncio.create_task(_execute_job())
+        return job
 
     return app

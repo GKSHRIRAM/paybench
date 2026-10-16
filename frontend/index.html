@@ -32,6 +32,79 @@
 
     <main id="dashboard-content">
       <section class="section">
+        <div class="card runner-card">
+          <div class="card-head">
+            <div>
+              <h2>Run Model Comparison</h2>
+              <p class="muted">Select a service provider, enter up to two model IDs, and execute deterministic evaluations directly from the backend.</p>
+            </div>
+            <span id="provider-status" class="card-note">Provider ready</span>
+          </div>
+
+          <form id="runner-form" class="runner-grid">
+            <div class="field">
+              <label for="provider-select">Service Provider</label>
+              <div class="inline-field">
+                <select id="provider-select" aria-label="Service provider">
+                  <option value="groq">GroqCloud (api.groq.com)</option>
+                  <option value="coarena">Coarena Labs (coarena.ai)</option>
+                </select>
+                <button id="fetch-models-btn" class="btn btn-ghost btn-sm" type="button">Fetch Models</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="model-a-input">Model A</label>
+              <input id="model-a-input" list="provider-models-list" type="text" placeholder="e.g. openai/gpt-oss-120b" value="openai/gpt-oss-120b" required />
+            </div>
+
+            <div class="field">
+              <label for="model-b-input">Model B <span class="opt">(optional)</span></label>
+              <input id="model-b-input" list="provider-models-list" type="text" placeholder="e.g. openai/gpt-oss-20b" value="openai/gpt-oss-20b" />
+            </div>
+
+            <div class="field field-sm">
+              <label for="suite-select">Suite</label>
+              <select id="suite-select">
+                <option value="custom">Custom (10)</option>
+                <option value="all">All (30)</option>
+                <option value="upstream">Upstream (20)</option>
+              </select>
+            </div>
+
+            <div class="field field-xs">
+              <label for="k-select">Trials (k)</label>
+              <select id="k-select">
+                <option value="1" selected>1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+              </select>
+            </div>
+
+            <div class="field field-action">
+              <label>&nbsp;</label>
+              <button id="start-run-btn" class="btn" type="submit">Run Benchmark</button>
+            </div>
+          </form>
+          <datalist id="provider-models-list"></datalist>
+
+          <div id="job-panel" class="job-panel hidden">
+            <div class="job-head">
+              <div>
+                <span id="job-status-badge" class="status-badge">RUNNING</span>
+                <strong id="job-run-label"></strong>
+              </div>
+              <span id="job-progress-text" class="card-note">0 / 0 episodes</span>
+            </div>
+            <div class="progress-track">
+              <div id="job-progress-bar" class="progress-fill" style="width:0%"></div>
+            </div>
+            <pre id="job-logs" class="pre-box job-logs"></pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
         <div class="section-head">
           <h2>Model Summary</h2>
           <span class="hint">Sourced directly from <code>eval_runs.db</code> &middot; 95% Wilson score confidence intervals</span>
