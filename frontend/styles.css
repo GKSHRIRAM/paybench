@@ -822,7 +822,9 @@ h3 {
   border: 1px solid #bfdbfe;
 }
 
-.status-badge.rate_limited {
+.status-badge.rate_limited,
+.status-badge.waiting_traffic,
+.status-badge.partial {
   background: var(--warn-bg);
   color: var(--warn-ink);
   border: 1px solid var(--warn-border);

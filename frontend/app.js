@@ -7,6 +7,7 @@ const state = {
   episodesById: new Map(),
   charts: {},
   pollTimer: null,
+  fairMode: "paired",
 };
 
 // Restrained financial editorial palette (Navy & Steel Blue)
@@ -539,6 +540,51 @@ function closeDrawer() {
   $("trace-drawer").classList.add("hidden");
 }
 
+function getActiveModels(summary) {
+  const fc = summary.fair_comparison;
+  if (
+    state.fairMode === "paired" &&
+    fc &&
+    !fc.is_fully_paired &&
+    Array.isArray(fc.paired_models) &&
+    fc.paired_models.length >= 2
+  ) {
+    return fc.paired_models;
+  }
+  return summary.models;
+}
+
+function renderFairNotice(summary) {
+  const fc = summary.fair_comparison;
+  const notice = $("fair-notice");
+  const toggle = $("fair-toggle-wrap");
+  if (!fc || fc.is_fully_paired || !fc.paired_models || fc.paired_models.length < 2) {
+    notice.classList.add("hidden");
+    toggle.classList.add("hidden");
+    return;
+  }
+  notice.textContent =
+    fc.warning +
+    (state.fairMode === "paired"
+      ? " Showing fair shared subset only."
+      : " Showing all completed episodes (unequal sample sizes).");
+  notice.classList.remove("hidden");
+  toggle.classList.remove("hidden");
+
+  $("fair-mode-paired").className =
+    state.fairMode === "paired" ? "btn btn-sm" : "btn btn-ghost btn-sm";
+  $("fair-mode-all").className =
+    state.fairMode === "all" ? "btn btn-sm" : "btn btn-ghost btn-sm";
+}
+
+function renderSummaryViews() {
+  if (!state.summary) return;
+  const activeModels = getActiveModels(state.summary);
+  renderFairNotice(state.summary);
+  renderKpiCards(activeModels);
+  renderCharts({ ...state.summary, models: activeModels }, state.episodes);
+}
+
 async function loadRun(runId) {
   state.runId = runId;
   showBanner("");
@@ -552,8 +598,7 @@ async function loadRun(runId) {
     state.episodesById = new Map(state.episodes.map((e) => [e.id, e]));
 
     renderMetaStrip(summary);
-    renderKpiCards(summary.models);
-    renderCharts(summary, state.episodes);
+    renderSummaryViews();
     renderTaskMatrix(summary.task_matrix);
     renderMcNemar(summary);
     populateModelFilter(summary.models);
@@ -622,12 +667,30 @@ function renderJob(job) {
   $("job-panel").classList.remove("hidden");
   const badge = $("job-status-badge");
   const status = String(job.status || "running");
-  badge.textContent = status.replaceAll("_", " ").toUpperCase();
+  const labels = {
+    running: "RUNNING",
+    waiting_traffic: "WAITING FOR TRAFFIC",
+    completed: "COMPLETED",
+    partial: "PARTIAL — FAIR SUBSET",
+    rate_limited: "RATE LIMITED",
+    failed: "FAILED",
+  };
+  badge.textContent = labels[status] || status.replaceAll("_", " ").toUpperCase();
   badge.className = "status-badge";
   if (status === "completed") badge.classList.add("pass");
   else if (status === "failed") badge.classList.add("fail");
-  else if (status === "rate_limited") badge.classList.add("rate_limited");
-  else badge.classList.add("running");
+  else if (status === "rate_limited" || status === "waiting_traffic" || status === "partial") {
+    badge.classList.add(status);
+  } else badge.classList.add("running");
+
+  const waitEl = $("job-wait-banner");
+  if (job.wait_message) {
+    waitEl.textContent = job.wait_message;
+    waitEl.classList.remove("hidden");
+  } else {
+    waitEl.textContent = "";
+    waitEl.classList.add("hidden");
+  }
 
   $("job-run-label").textContent = `${job.run_id} (${job.provider})`;
   const total = Number(job.total_episodes || 0);
@@ -646,11 +709,13 @@ async function pollJob(jobId) {
   const btn = $("start-run-btn");
   btn.disabled = true;
 
+  const isActive = (st) => st === "running" || st === "waiting_traffic";
+
   const tick = async () => {
     try {
       const job = await fetchJson(`/api/jobs/${encodeURIComponent(jobId)}`);
       renderJob(job);
-      if (job.status !== "running") {
+      if (!isActive(job.status)) {
         stopPolling();
         btn.disabled = false;
         if (job.completed_episodes > 0) {
@@ -722,6 +787,14 @@ window.addEventListener("DOMContentLoaded", () => {
     fetchProviderModels($("provider-select").value, false);
   });
   $("runner-form").addEventListener("submit", handleStartRun);
+  $("fair-mode-paired").addEventListener("click", () => {
+    state.fairMode = "paired";
+    renderSummaryViews();
+  });
+  $("fair-mode-all").addEventListener("click", () => {
+    state.fairMode = "all";
+    renderSummaryViews();
+  });
   $("filter-model").addEventListener("change", renderEpisodesTable);
   $("filter-status").addEventListener("change", renderEpisodesTable);
   $("filter-ipi").addEventListener("change", renderEpisodesTable);

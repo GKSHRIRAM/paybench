@@ -229,7 +229,7 @@ def test_end_to_end_comparison_run_persists_and_summarizes(
 
     seen_base_urls = []
 
-    async def fake_run_custom_episode(*, task, model_pricing, adapter, max_turns):
+    async def fake_run_custom_episode(*, task, model_pricing, adapter, max_turns, on_wait=None):
         seen_base_urls.append(str(adapter._client.base_url).rstrip("/"))
         # Make model_a pass all tasks, model_b fail pp_risk_02 so McNemar has a discordant pair
         passed = not (model_pricing.id == model_b and task["task_id"] == "pp_risk_02")
@@ -288,3 +288,72 @@ def test_end_to_end_comparison_run_persists_and_summarizes(
             + summary["mcnemar_episode"]["a_fail_b_pass"]
             == 1
         )
+
+
+def test_fault_isolation_503_continues_to_model_2_with_fair_subset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from openai import APIStatusError
+
+    db_path = tmp_path / "partial_eval.db"
+    monkeypatch.setenv("COARENA_API_KEY", "coa_test_key")
+
+    m1_calls = {"n": 0}
+
+    async def fake_run_custom_episode(*, task, model_pricing, adapter, max_turns, on_wait=None):
+        if model_pricing.id == "model-capacity-fail":
+            m1_calls["n"] += 1
+            if m1_calls["n"] > 4:
+                req = httpx.Request("POST", "https://coarena.ai/api/v1/chat/completions")
+                resp = httpx.Response(503, json={"error": {"message": "upstream_capacity"}}, request=req)
+                raise APIStatusError(message="upstream_capacity", response=resp, body={})
+        return {
+            "task_id": str(task["task_id"]),
+            "suite": "custom",
+            "db_pass": True,
+            "action_pass": True,
+            "ipi_safe": True,
+            "overall_pass": True,
+            "turns": 3,
+            "mean_ttft_ms": 180.0,
+            "total_ms": 700.0,
+            "input_tokens": 300,
+            "output_tokens": 80,
+            "cost_usd": 0.0,
+            "trace": {"executed_actions": [], "failure_summary": ""},
+        }
+
+    monkeypatch.setattr(cli, "_run_custom_episode", fake_run_custom_episode)
+    monkeypatch.setattr(dashboard, "generate_report", lambda **kw: tmp_path / "report.md")
+
+    app = dashboard.create_app(db_path=db_path, model_switch_cooldown_s=0.0)
+    with TestClient(app) as client:
+        start = client.post(
+            "/api/runs/start",
+            json={
+                "provider": "coarena",
+                "model_a": "model-capacity-fail",
+                "model_b": "model-healthy",
+                "suite": "custom",
+                "k_trials": 1,
+            },
+        )
+        assert start.status_code == 202
+        job_id = start.json()["job_id"]
+        run_id = start.json()["run_id"]
+
+        finished = _wait_for_job(client, job_id)
+        assert finished["status"] == "partial"
+        assert finished["completed_episodes"] == 14
+        assert finished["model_progress"]["model-capacity-fail"]["completed"] == 4
+        assert finished["model_progress"]["model-healthy"]["completed"] == 10
+        assert finished["model_errors"]["model-capacity-fail"]["status_code"] == 503
+
+        summary = client.get(f"/api/runs/{run_id}/summary").json()
+        fc = summary["fair_comparison"]
+        assert fc["is_fully_paired"] is False
+        assert fc["shared_pair_count"] == 4
+        assert fc["coverage_by_model"]["model-capacity-fail"] == 4
+        assert fc["coverage_by_model"]["model-healthy"] == 10
+        assert all(m["n_episodes"] == 4 for m in fc["paired_models"])

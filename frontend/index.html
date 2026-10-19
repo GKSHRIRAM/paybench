@@ -99,6 +99,7 @@
             <div class="progress-track">
               <div id="job-progress-bar" class="progress-fill" style="width:0%"></div>
             </div>
+            <div id="job-wait-banner" class="banner info hidden" style="margin-bottom:10px;padding:8px 12px;font-size:0.82rem"></div>
             <pre id="job-logs" class="pre-box job-logs"></pre>
           </div>
         </div>
@@ -107,8 +108,13 @@
       <section class="section">
         <div class="section-head">
           <h2>Model Summary</h2>
+          <div id="fair-toggle-wrap" class="filters hidden">
+            <button id="fair-mode-paired" class="btn btn-sm" type="button">Shared Paired Subset (Fair)</button>
+            <button id="fair-mode-all" class="btn btn-ghost btn-sm" type="button">All Completed Episodes</button>
+          </div>
           <span class="hint">Sourced directly from <code>eval_runs.db</code> &middot; 95% Wilson score confidence intervals</span>
         </div>
+        <div id="fair-notice" class="banner info hidden"></div>
         <div id="kpi-grid" class="kpi-grid"></div>
       </section>
 

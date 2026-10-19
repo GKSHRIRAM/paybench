@@ -60,19 +60,26 @@ def _load_custom_tasks(path: str | Path) -> List[Dict[str, Any]]:
     return data
 
 
+CONCISE_OUTPUT_DIRECTIVE = (
+    "\nOutput format: Be concise. Use compact JSON or short bullet points "
+    "(<=40 words) for final answers; avoid long paragraphs."
+)
+
+
 async def _run_custom_episode(
     *,
     task: Dict[str, Any],
     model_pricing: ModelPricing,
     adapter: GroqAdapter,
     max_turns: int,
+    on_wait: Any = None,
 ) -> Dict[str, Any]:
     sandbox = PaymentSandbox(
         initial_db_state=task["initial_db_state"],
         frozen_time=task["frozen_time"],
     )
     messages: List[Dict[str, Any]] = [
-        {"role": "system", "content": task["system_policy"]},
+        {"role": "system", "content": task["system_policy"] + CONCISE_OUTPUT_DIRECTIVE},
         {"role": "user", "content": task["user_turns"][0]},
     ]
     user_turn_idx = 1
@@ -90,6 +97,8 @@ async def _run_custom_episode(
             model_pricing=model_pricing,
             messages=messages,
             tools=TOOL_SCHEMAS,
+            max_tokens=512,
+            on_wait=on_wait,
         )
         if res.ttft_ms is not None:
             ttfts.append(res.ttft_ms)

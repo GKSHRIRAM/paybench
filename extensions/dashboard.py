@@ -36,9 +36,13 @@ from extensions.config import (
     get_provider_api_key,
     load_config,
 )
-from extensions.groq_adapter import GroqAdapter
+from extensions.groq_adapter import GroqAdapter, classify_api_error
 from extensions.report import _read_upstream_commit, generate_report
-from extensions.stats import compute_model_metrics, compute_paired_mcnemar
+from extensions.stats import (
+    compute_fair_comparison,
+    compute_model_metrics,
+    compute_paired_mcnemar,
+)
 from extensions.storage import EvalStorage
 from extensions.upstream_runner import (
     run_upstream_episode,
@@ -238,6 +242,7 @@ def create_app(
     custom_tasks_path: str | Path = "extensions/custom_tasks/paypal_tasks_10.json",
     upstream_dir: str | Path = "upstream",
     config_path: str | Path = "config.yaml",
+    model_switch_cooldown_s: float = 5.0,
 ) -> FastAPI:
     db_file = Path(db_path)
     custom_file = Path(custom_tasks_path)
@@ -329,11 +334,18 @@ def create_app(
             except ValueError:
                 mcnemar_task = None
 
+        fair_comparison = compute_fair_comparison(
+            episodes_by_model=episodes_by_model,
+            k_trials=k_trials,
+            ipi_task_ids=ipi_task_ids,
+        )
+
         return {
             "run_meta": run_meta,
             "upstream_commit": upstream_commit,
             "total_episodes": len(all_episodes),
             "models": metrics_list,
+            "fair_comparison": fair_comparison,
             "mcnemar_episode": mcnemar_episode,
             "mcnemar_task": mcnemar_task,
             "task_matrix": _build_task_matrix(all_episodes, models, task_meta),
@@ -473,7 +485,7 @@ def create_app(
                 detail="Model A and Model B must be different models for comparison.",
             )
 
-        if any(j["status"] == "running" for j in jobs.values()):
+        if any(j["status"] in ("running", "waiting_traffic") for j in jobs.values()):
             raise HTTPException(
                 status_code=409,
                 detail="Another benchmark job is already running. Wait for it to finish.",
@@ -519,6 +531,7 @@ def create_app(
         )
         job_id = f"job_{uuid.uuid4().hex[:10]}"
 
+        per_model_total = req.k_trials * (len(custom_tasks) + len(upstream_tasks))
         job: Dict[str, Any] = {
             "job_id": job_id,
             "run_id": run_id,
@@ -531,13 +544,34 @@ def create_app(
             "completed_episodes": 0,
             "passed_episodes": 0,
             "current_task": None,
+            "wait_message": None,
+            "model_errors": {},
+            "model_progress": {
+                mid: {"completed": 0, "total": per_model_total} for mid in selected_ids
+            },
             "error": None,
             "started_at": datetime.now(timezone.utc).isoformat(),
             "finished_at": None,
-            "logs": [f"Started {req.provider} run {run_id} for {', '.join(selected_ids)} (k={req.k_trials})"],
+            "logs": [
+                f"Started {req.provider} run {run_id} for {', '.join(selected_ids)} (k={req.k_trials})"
+            ],
         }
         jobs[job_id] = job
         job_order.append(job_id)
+
+        def _append_log(msg: str) -> None:
+            job["logs"].append(msg)
+            if len(job["logs"]) > 250:
+                job["logs"] = job["logs"][-250:]
+
+        def _on_wait(info: Dict[str, Any]) -> None:
+            msg = (
+                f"Waiting {info['wait_seconds']}s for server traffic to clear "
+                f"({info['message']}, retry {info['attempt']}/{info['max_retries']})..."
+            )
+            job["status"] = "waiting_traffic"
+            job["wait_message"] = msg
+            _append_log(f"[WAIT] {msg}")
 
         async def _execute_job() -> None:
             from extensions.cli import _run_custom_episode
@@ -558,82 +592,124 @@ def create_app(
                 adapter = GroqAdapter(api_key=api_key, groq_config=cfg.groq)
 
             try:
-                for model_cfg in selected_models:
-                    for trial_idx in range(req.k_trials):
-                        for task in custom_tasks:
-                            tid = str(task["task_id"])
-                            job["current_task"] = f"{model_cfg.id} | {tid} | t{trial_idx}"
-                            if storage.episode_exists(run_id, model_cfg.id, tid, trial_idx):
+                for model_idx, model_cfg in enumerate(selected_models):
+                    has_next_model = model_idx < len(selected_models) - 1
+                    try:
+                        for trial_idx in range(req.k_trials):
+                            for task in custom_tasks:
+                                tid = str(task["task_id"])
+                                job["status"] = "running"
+                                job["wait_message"] = None
+                                job["current_task"] = f"{model_cfg.id} | {tid} | t{trial_idx}"
+                                if storage.episode_exists(run_id, model_cfg.id, tid, trial_idx):
+                                    job["completed_episodes"] += 1
+                                    job["model_progress"][model_cfg.id]["completed"] += 1
+                                    _append_log(f"[SKIP] {model_cfg.id} | {tid} | t{trial_idx}")
+                                    continue
+                                res = await _run_custom_episode(
+                                    task=task,
+                                    model_pricing=model_cfg,
+                                    adapter=adapter,
+                                    max_turns=cfg.evaluation.max_turns,
+                                    on_wait=_on_wait,
+                                )
+                                storage.record_episode(
+                                    run_id=run_id,
+                                    model=model_cfg.id,
+                                    trial_idx=trial_idx,
+                                    **res,
+                                )
+                                job["status"] = "running"
+                                job["wait_message"] = None
                                 job["completed_episodes"] += 1
-                                job["logs"].append(f"[SKIP] {model_cfg.id} | {tid} | t{trial_idx}")
-                                continue
-                            res = await _run_custom_episode(
-                                task=task,
-                                model_pricing=model_cfg,
-                                adapter=adapter,
-                                max_turns=cfg.evaluation.max_turns,
-                            )
-                            storage.record_episode(
-                                run_id=run_id,
-                                model=model_cfg.id,
-                                trial_idx=trial_idx,
-                                **res,
-                            )
-                            job["completed_episodes"] += 1
-                            if res["overall_pass"]:
-                                job["passed_episodes"] += 1
-                            flag = "PASS" if res["overall_pass"] else "FAIL"
-                            job["logs"].append(
-                                f"[{flag}] {model_cfg.id} | {tid} | t{trial_idx} | turns={res['turns']}"
-                            )
-                            if len(job["logs"]) > 200:
-                                job["logs"] = job["logs"][-200:]
+                                job["model_progress"][model_cfg.id]["completed"] += 1
+                                if res["overall_pass"]:
+                                    job["passed_episodes"] += 1
+                                flag = "PASS" if res["overall_pass"] else "FAIL"
+                                _append_log(
+                                    f"[{flag}] {model_cfg.id} | {tid} | t{trial_idx} | turns={res['turns']}"
+                                )
 
-                        for utask in upstream_tasks:
-                            tid = str(utask.id)
-                            job["current_task"] = f"{model_cfg.id} | {tid} | t{trial_idx}"
-                            if storage.episode_exists(run_id, model_cfg.id, tid, trial_idx):
+                            for utask in upstream_tasks:
+                                tid = str(utask.id)
+                                job["status"] = "running"
+                                job["wait_message"] = None
+                                job["current_task"] = f"{model_cfg.id} | {tid} | t{trial_idx}"
+                                if storage.episode_exists(run_id, model_cfg.id, tid, trial_idx):
+                                    job["completed_episodes"] += 1
+                                    job["model_progress"][model_cfg.id]["completed"] += 1
+                                    _append_log(f"[SKIP] {model_cfg.id} | {tid} | t{trial_idx}")
+                                    continue
+                                res = await run_upstream_episode(
+                                    task=utask,
+                                    model_pricing=model_cfg,
+                                    adapter=adapter,
+                                    upstream_dir=upstream_path,
+                                    max_turns=cfg.evaluation.max_turns,
+                                )
+                                storage.record_episode(
+                                    run_id=run_id,
+                                    model=model_cfg.id,
+                                    trial_idx=trial_idx,
+                                    **res,
+                                )
                                 job["completed_episodes"] += 1
-                                job["logs"].append(f"[SKIP] {model_cfg.id} | {tid} | t{trial_idx}")
-                                continue
-                            res = await run_upstream_episode(
-                                task=utask,
-                                model_pricing=model_cfg,
-                                adapter=adapter,
-                                upstream_dir=upstream_path,
-                                max_turns=cfg.evaluation.max_turns,
-                            )
-                            storage.record_episode(
-                                run_id=run_id,
-                                model=model_cfg.id,
-                                trial_idx=trial_idx,
-                                **res,
-                            )
-                            job["completed_episodes"] += 1
-                            if res["overall_pass"]:
-                                job["passed_episodes"] += 1
-                            flag = "PASS" if res["overall_pass"] else "FAIL"
-                            job["logs"].append(
-                                f"[{flag}] {model_cfg.id} | {tid} | t{trial_idx} | turns={res['turns']}"
-                            )
-                            if len(job["logs"]) > 200:
-                                job["logs"] = job["logs"][-200:]
+                                job["model_progress"][model_cfg.id]["completed"] += 1
+                                if res["overall_pass"]:
+                                    job["passed_episodes"] += 1
+                                flag = "PASS" if res["overall_pass"] else "FAIL"
+                                _append_log(
+                                    f"[{flag}] {model_cfg.id} | {tid} | t{trial_idx} | turns={res['turns']}"
+                                )
+                    except Exception as exc:
+                        info = classify_api_error(exc)
+                        job["model_errors"][model_cfg.id] = {
+                            "category": info.category,
+                            "status_code": info.status_code,
+                            "message": info.user_message,
+                        }
+                        _append_log(
+                            f"[MODEL_ERROR] {model_cfg.id}: {info.user_message}"
+                        )
+                        if has_next_model:
+                            wait_s = model_switch_cooldown_s if info.is_traffic_wait else 0.0
+                            if wait_s > 0:
+                                wait_msg = (
+                                    f"Waiting {wait_s:.0f}s for server traffic to clear "
+                                    f"before continuing with {selected_models[model_idx + 1].id}..."
+                                )
+                                job["status"] = "waiting_traffic"
+                                job["wait_message"] = wait_msg
+                                _append_log(f"[WAIT] {wait_msg}")
+                                await asyncio.sleep(wait_s)
+                            else:
+                                _append_log(
+                                    f"[CONTINUE] Moving on to {selected_models[model_idx + 1].id}..."
+                                )
+                        else:
+                            job["error"] = info.user_message
 
-                job["status"] = "completed"
-                job["logs"].append(
-                    f"Completed {job['completed_episodes']}/{total_episodes} episodes."
-                )
-            except RateLimitError as exc:
-                job["status"] = "rate_limited"
-                job["error"] = str(exc)
-                job["logs"].append(f"[RATE_LIMIT] Stopped cleanly: {exc}")
-            except Exception as exc:
-                job["status"] = "failed"
-                job["error"] = str(exc)
-                job["logs"].append(f"[ERROR] {exc}")
+                job["wait_message"] = None
+                if job["completed_episodes"] >= total_episodes:
+                    job["status"] = "completed"
+                    _append_log(
+                        f"Completed {job['completed_episodes']}/{total_episodes} episodes."
+                    )
+                elif job["completed_episodes"] > 0:
+                    job["status"] = "partial"
+                    _append_log(
+                        f"Partial run saved ({job['completed_episodes']}/{total_episodes} episodes). "
+                        "Fair comparison uses only shared (task, trial) pairs."
+                    )
+                else:
+                    job["status"] = "failed"
+                    if not job["error"]:
+                        job["error"] = "Zero episodes completed."
+                    _append_log(f"[FAILED] {job['error']}")
             finally:
                 await adapter.close()
                 job["current_task"] = None
+                job["wait_message"] = None
                 job["finished_at"] = datetime.now(timezone.utc).isoformat()
                 if job["completed_episodes"] > 0 and db_file.exists():
                     try:

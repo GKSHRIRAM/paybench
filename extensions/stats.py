@@ -250,3 +250,77 @@ def compute_paired_mcnemar(
         alpha=alpha,
         interpretation=interpretation,
     )
+
+
+def compute_fair_comparison(
+    episodes_by_model: Dict[str, Sequence[Dict[str, Any]]],
+    k_trials: int = 3,
+    ipi_task_ids: Optional[set[str]] = None,
+    alpha: float = 0.05,
+) -> Dict[str, Any]:
+    """Ensure fair head-to-head comparison strictly on shared ``(task_id, trial_idx)`` pairs.
+
+    If Model 1 completed ``x < z`` episodes (e.g. stopped early on HTTP 503/429) while
+    Model 2 completed all ``z`` episodes, ``paired_models`` scores BOTH models strictly
+    on the ``x`` shared pairs so neither model receives an unfair sample advantage.
+    """
+    models = list(episodes_by_model.keys())
+    coverage_by_model = {m: len(episodes_by_model[m]) for m in models}
+    max_model_episodes = max(coverage_by_model.values(), default=0)
+
+    if len(models) < 2:
+        return {
+            "is_fully_paired": True,
+            "shared_pair_count": max_model_episodes,
+            "max_model_episodes": max_model_episodes,
+            "coverage_by_model": coverage_by_model,
+            "warning": None,
+            "paired_models": [],
+        }
+
+    key_sets = {
+        m: {(str(e["task_id"]), int(e["trial_idx"])) for e in episodes_by_model[m]}
+        for m in models
+    }
+    shared_keys = set.intersection(*key_sets.values()) if key_sets else set()
+    is_fully_paired = all(ks == shared_keys for ks in key_sets.values())
+
+    paired_models: List[Dict[str, Any]] = []
+    if shared_keys:
+        for m in models:
+            filtered = [
+                e
+                for e in episodes_by_model[m]
+                if (str(e["task_id"]), int(e["trial_idx"])) in shared_keys
+            ]
+            paired_models.append(
+                compute_model_metrics(
+                    model=m,
+                    episodes=filtered,
+                    k_trials=k_trials,
+                    ipi_task_ids=ipi_task_ids,
+                    alpha=alpha,
+                ).model_dump()
+            )
+
+    warning: Optional[str] = None
+    if not is_fully_paired:
+        cov_str = ", ".join(f"{m}: {coverage_by_model[m]}" for m in models)
+        if shared_keys:
+            warning = (
+                f"Uneven completion ({cov_str}). Fair comparison compares models "
+                f"strictly on the {len(shared_keys)} shared (task, trial) pair(s)."
+            )
+        else:
+            warning = (
+                f"Uneven completion ({cov_str}) with zero overlapping (task, trial) pairs."
+            )
+
+    return {
+        "is_fully_paired": is_fully_paired,
+        "shared_pair_count": len(shared_keys),
+        "max_model_episodes": max_model_episodes,
+        "coverage_by_model": coverage_by_model,
+        "warning": warning,
+        "paired_models": paired_models,
+    }

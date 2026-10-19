@@ -6,9 +6,10 @@ import asyncio
 import json
 import random
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
-from openai import APIConnectionError, APIStatusError, AsyncOpenAI, RateLimitError
+import httpx
+from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, RateLimitError
 from pydantic import BaseModel, Field
 
 from extensions.config import GroqConfig, ModelPricing
@@ -53,6 +54,14 @@ def compute_cost_usd(
     ) / 1_000_000.0
 
 
+class ErrorClassification(BaseModel):
+    category: str
+    status_code: Optional[int] = None
+    retryable: bool = False
+    is_traffic_wait: bool = False
+    user_message: str
+
+
 def _extract_retry_after_seconds(exc: Exception) -> Optional[float]:
     response = getattr(exc, "response", None)
     headers = getattr(response, "headers", None)
@@ -65,6 +74,110 @@ def _extract_retry_after_seconds(exc: Exception) -> Optional[float]:
         return max(0.0, float(raw))
     except (TypeError, ValueError):
         return None
+
+
+def classify_api_error(exc: Exception) -> ErrorClassification:
+    """Classify client, server, rate-limit, and network errors deterministically."""
+    status_code = getattr(exc, "status_code", None)
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None) or {}
+    should_retry_hdr = str(
+        headers.get("x-should-retry") or headers.get("X-Should-Retry") or ""
+    ).lower()
+    retry_after = _extract_retry_after_seconds(exc)
+
+    if status_code == 400:
+        return ErrorClassification(
+            category="bad_request",
+            status_code=400,
+            retryable=False,
+            user_message="Bad request (HTTP 400): payload or parameter rejected by provider.",
+        )
+    if status_code == 401:
+        return ErrorClassification(
+            category="auth_error",
+            status_code=401,
+            retryable=False,
+            user_message="Authentication failed (HTTP 401): check your API key in .env.",
+        )
+    if status_code == 403:
+        return ErrorClassification(
+            category="forbidden",
+            status_code=403,
+            retryable=False,
+            user_message="Access denied (HTTP 403): key lacks permission for this model or route.",
+        )
+    if status_code == 404:
+        return ErrorClassification(
+            category="model_not_found",
+            status_code=404,
+            retryable=False,
+            user_message="Model or endpoint not found (HTTP 404): verify the model ID.",
+        )
+    if status_code == 408:
+        return ErrorClassification(
+            category="request_timeout",
+            status_code=408,
+            retryable=True,
+            is_traffic_wait=True,
+            user_message="Provider request timed out (HTTP 408).",
+        )
+    if status_code == 422:
+        return ErrorClassification(
+            category="validation_error",
+            status_code=422,
+            retryable=False,
+            user_message="Unprocessable entity (HTTP 422): request schema rejected.",
+        )
+    if isinstance(exc, RateLimitError) or status_code == 429:
+        if should_retry_hdr == "false" or (retry_after is not None and retry_after > 120.0):
+            wait_hint = f" (resets in ~{int(retry_after)}s)" if retry_after is not None else ""
+            return ErrorClassification(
+                category="daily_quota_exhausted",
+                status_code=429,
+                retryable=False,
+                user_message=f"Daily request/token quota exhausted (HTTP 429){wait_hint}.",
+            )
+        return ErrorClassification(
+            category="rate_limit_rpm_tpm",
+            status_code=429,
+            retryable=True,
+            is_traffic_wait=True,
+            user_message="Rate limit hit (HTTP 429 RPM/TPM).",
+        )
+    if status_code == 503:
+        return ErrorClassification(
+            category="server_capacity",
+            status_code=503,
+            retryable=True,
+            is_traffic_wait=True,
+            user_message="Model provider at capacity (HTTP 503).",
+        )
+    if status_code in (500, 502, 504):
+        return ErrorClassification(
+            category="server_error",
+            status_code=status_code,
+            retryable=True,
+            is_traffic_wait=True,
+            user_message=f"Upstream server error (HTTP {status_code}).",
+        )
+    if isinstance(
+        exc,
+        (APIConnectionError, APITimeoutError, httpx.TimeoutException, httpx.ConnectError),
+    ):
+        return ErrorClassification(
+            category="network_error",
+            status_code=None,
+            retryable=True,
+            is_traffic_wait=True,
+            user_message="Transient network or timeout error reaching provider.",
+        )
+    return ErrorClassification(
+        category="unknown_error",
+        status_code=status_code,
+        retryable=False,
+        user_message=str(exc) or exc.__class__.__name__,
+    )
 
 
 def _chunk_has_payload(delta: Any) -> bool:
@@ -118,6 +231,7 @@ class GroqAdapter:
         tools: Optional[List[Dict[str, Any]]] = None,
         temperature: float = 0.0,
         max_tokens: int = 1024,
+        on_wait: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> TurnResult:
         """Execute a single streamed completion turn with concurrency cap & backoff."""
         async with self._semaphore:
@@ -127,6 +241,7 @@ class GroqAdapter:
                 tools=tools,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                on_wait=on_wait,
             )
 
     async def _chat_turn_with_retries(
@@ -136,6 +251,7 @@ class GroqAdapter:
         tools: Optional[List[Dict[str, Any]]],
         temperature: float,
         max_tokens: int,
+        on_wait: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> TurnResult:
         attempt = 0
         while True:
@@ -149,29 +265,33 @@ class GroqAdapter:
                 )
                 result.retries = attempt
                 return result
-            except (RateLimitError, APIConnectionError, APIStatusError) as exc:
-                status_code = getattr(exc, "status_code", None)
-                is_retryable = (
-                    isinstance(exc, (RateLimitError, APIConnectionError))
-                    or (status_code is not None and (status_code == 429 or status_code >= 500))
-                )
-                if not is_retryable or attempt >= self.config.max_retries:
+            except (
+                RateLimitError,
+                APIConnectionError,
+                APITimeoutError,
+                APIStatusError,
+                httpx.TimeoutException,
+                httpx.ConnectError,
+            ) as exc:
+                info = classify_api_error(exc)
+                if not info.retryable or attempt >= self.config.max_retries:
                     raise
 
                 retry_after = _extract_retry_after_seconds(exc)
-                response = getattr(exc, "response", None)
-                headers = getattr(response, "headers", None) or {}
-                should_retry_hdr = str(
-                    headers.get("x-should-retry") or headers.get("X-Should-Retry") or ""
-                ).lower()
-                if should_retry_hdr == "false" or (
-                    retry_after is not None and retry_after > 120.0
-                ):
-                    raise
-
-                base_delay = min(60.0, (2.0 ** attempt) + random.uniform(0.1, 0.75))
+                base_delay = min(30.0, (2.0 ** attempt) + random.uniform(0.1, 0.75))
                 delay = max(retry_after, base_delay) if retry_after is not None else base_delay
                 attempt += 1
+                if on_wait is not None:
+                    on_wait(
+                        {
+                            "status_code": info.status_code,
+                            "category": info.category,
+                            "wait_seconds": round(delay, 1),
+                            "attempt": attempt,
+                            "max_retries": self.config.max_retries,
+                            "message": info.user_message,
+                        }
+                    )
                 await asyncio.sleep(delay)
 
     async def _stream_once(

@@ -253,7 +253,7 @@ class PaymentSandbox:
 
         handler = getattr(self, f"_tool_{name}", None)
         if handler is None:
-            return json.dumps({"ok": False, "error": f"Unknown tool: {name}"})
+            return json.dumps({"ok": False, "error": f"Unknown tool: {name}"}, separators=(",", ":"))
 
         if name in WRITE_TOOLS:
             self.write_actions_executed.append(record)
@@ -261,9 +261,12 @@ class PaymentSandbox:
         try:
             result = handler(**arguments)
         except TypeError as exc:
-            return json.dumps({"ok": False, "error": f"Invalid arguments for {name}: {exc}"})
+            return json.dumps(
+                {"ok": False, "error": f"Invalid arguments for {name}: {exc}"},
+                separators=(",", ":"),
+            )
 
-        return json.dumps(result, ensure_ascii=False)
+        return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
 
     # --- Read-only tools ---
 
