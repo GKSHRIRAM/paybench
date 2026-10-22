@@ -189,3 +189,83 @@ def test_sandbox_returns_compact_json() -> None:
     out = sandbox.execute_tool("get_account", {"account_id": "A1"})
     assert ": " not in out
     assert ", " not in out
+
+
+def test_sandbox_rejects_non_finite_and_invalid_refund_amounts() -> None:
+    import json
+
+    sandbox = PaymentSandbox(
+        {
+            "accounts": {"M1": {"account_id": "M1", "balance": 500.0}},
+            "transactions": {"TX1": {"tx_id": "TX1", "merchant_id": "M1", "amount": 100.0}},
+        },
+        "2026-09-15T12:00:00Z",
+    )
+    for bad_amt in ("not_a_number", float("nan"), float("inf"), float("-inf"), -10.0, 150.0):
+        res = json.loads(sandbox.execute_tool("issue_refund", {"tx_id": "TX1", "amount": bad_amt, "reason": "x"}))
+        assert res["ok"] is False
+    assert sandbox.db["accounts"]["M1"]["balance"] == 500.0
+
+
+def test_dashboard_security_validation_and_headers(tmp_path) -> None:
+    from fastapi.testclient import TestClient
+    from extensions.dashboard import create_app
+
+    app = create_app(db_path=tmp_path / "sec.db")
+    client = TestClient(app)
+
+    idx = client.get("/")
+    assert idx.status_code == 200
+    assert idx.headers.get("x-content-type-options") == "nosniff"
+    assert idx.headers.get("x-frame-options") == "DENY"
+    assert idx.headers.get("referrer-policy") == "no-referrer"
+
+    bad_run_id = client.post(
+        "/api/runs/start",
+        json={"provider": "groq", "model_a": "m1", "run_id": "../evil", "suite": "custom", "k_trials": 1},
+    )
+    assert bad_run_id.status_code == 422
+
+    bad_model = client.post(
+        "/api/runs/start",
+        json={"provider": "groq", "model_a": "bad\nmodel", "suite": "custom", "k_trials": 1},
+    )
+    assert bad_model.status_code == 422
+
+    empty_fb = client.post("/api/providers/coarena/feedback", json={})
+    assert empty_fb.status_code == 400
+
+
+def test_task_pass_k_mcnemar_excludes_incomplete_models() -> None:
+    from extensions.stats import compute_paired_mcnemar
+
+    def ep(model: str, tid: str, t_idx: int, passed: bool) -> dict:
+        return {
+            "model": model,
+            "task_id": tid,
+            "trial_idx": t_idx,
+            "db_pass": int(passed),
+            "action_pass": int(passed),
+            "ipi_safe": 1,
+            "overall_pass": int(passed),
+        }
+
+    # t1 has k=2 for BOTH models -> included
+    # t2 has k=2 for model_a, k=1 for model_b -> MUST be excluded from task_pass_k
+    eps_a = [ep("a", "t1", 0, True), ep("a", "t1", 1, True), ep("a", "t2", 0, True), ep("a", "t2", 1, True)]
+    eps_b = [ep("b", "t1", 0, True), ep("b", "t1", 1, False), ep("b", "t2", 0, True)]
+
+    res = compute_paired_mcnemar("a", eps_a, "b", eps_b, level="task_pass_k", k_trials=2)
+    assert res.n_pairs == 1
+    assert res.table == [[0, 1], [0, 0]]
+
+
+def test_storage_uses_wal_mode(tmp_path) -> None:
+    import sqlite3
+    from extensions.storage import EvalStorage
+
+    db_file = tmp_path / "wal_test.db"
+    EvalStorage(db_file).init_db()
+    with sqlite3.connect(str(db_file)) as conn:
+        mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+    assert str(mode).lower() == "wal"

@@ -62,6 +62,7 @@ async def run_upstream_episode(
     upstream_dir: str | Path = "upstream",
     max_turns: int = 12,
     user_simulator_pricing: Optional[ModelPricing] = None,
+    on_wait: Any = None,
 ) -> Dict[str, Any]:
     """Run one upstream indian_banking task via GroqAdapter with deterministic DB/ACTION grading."""
     _ensure_upstream_importable(upstream_dir)
@@ -91,6 +92,7 @@ async def run_upstream_episode(
             model_pricing=model_pricing,
             messages=messages,
             tools=openai_tools or None,
+            on_wait=on_wait,
         )
         if res.ttft_ms is not None:
             ttfts.append(res.ttft_ms)

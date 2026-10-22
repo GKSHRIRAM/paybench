@@ -182,15 +182,21 @@ def _pair_outcomes(
     if level == "task_pass_k":
         tasks_a = _group_by_task(episodes_a)
         tasks_b = _group_by_task(episodes_b)
-        shared_tasks = sorted(set(tasks_a.keys()) & set(tasks_b.keys()))
+        shared_tasks = sorted(
+            task_id
+            for task_id in (set(tasks_a.keys()) & set(tasks_b.keys()))
+            if len(tasks_a[task_id]) >= k_trials and len(tasks_b[task_id]) >= k_trials
+        )
         if not shared_tasks:
-            raise ValueError("No overlapping task_id pairs for task-level pass^k McNemar's test.")
+            raise ValueError(
+                f"No overlapping task_id pairs with >= {k_trials} trials each for pass^k McNemar's test."
+            )
         pairs: List[Tuple[int, int]] = []
         for task_id in shared_tasks:
             eps_a = tasks_a[task_id]
             eps_b = tasks_b[task_id]
-            pass_a = int(len(eps_a) >= k_trials and all(bool(e["overall_pass"]) for e in eps_a))
-            pass_b = int(len(eps_b) >= k_trials and all(bool(e["overall_pass"]) for e in eps_b))
+            pass_a = int(all(bool(e["overall_pass"]) for e in eps_a))
+            pass_b = int(all(bool(e["overall_pass"]) for e in eps_b))
             pairs.append((pass_a, pass_b))
         return pairs
 

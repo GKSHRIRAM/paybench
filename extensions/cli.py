@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import subprocess
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,6 +15,7 @@ from extensions.coarena_adapter import CoarenaAdapter, list_coarena_models
 from extensions.config import (
     BenchmarkConfig,
     ModelPricing,
+    current_git_commit,
     get_coarena_api_key,
     get_provider_api_key,
     load_config,
@@ -36,18 +36,6 @@ app = typer.Typer(
     help="Stateful, deterministic FinTech agent benchmark extending npci/TauIndianBankBench.",
     add_completion=False,
 )
-
-
-def _current_git_commit() -> str:
-    try:
-        out = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-        return out.strip()
-    except Exception:
-        return "unknown"
 
 
 def _load_custom_tasks(path: str | Path) -> List[Dict[str, Any]]:
@@ -264,7 +252,7 @@ async def _run_suite_async(
     storage.init_db()
     storage.create_run(
         run_id=run_id,
-        git_commit=_current_git_commit(),
+        git_commit=current_git_commit(),
         k_trials=k_trials,
     )
 
@@ -465,6 +453,7 @@ def serve(
         db_path=cfg.evaluation.db_path,
         custom_tasks_path=cfg.evaluation.custom_tasks_path,
         upstream_dir=cfg.evaluation.upstream_dir,
+        config_path=config,
     )
     typer.echo(f"Starting Tau-PayPal-Ext dashboard at http://{host}:{port}")
     uvicorn.run(web_app, host=host, port=port)

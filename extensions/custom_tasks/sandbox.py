@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from typing import Any, Dict, List
 
 READ_ONLY_TOOLS = frozenset(
@@ -260,7 +261,7 @@ class PaymentSandbox:
 
         try:
             result = handler(**arguments)
-        except TypeError as exc:
+        except (TypeError, ValueError) as exc:
             return json.dumps(
                 {"ok": False, "error": f"Invalid arguments for {name}: {exc}"},
                 separators=(",", ":"),
@@ -308,7 +309,13 @@ class PaymentSandbox:
         tx = self.db["transactions"].get(tx_id)
         if tx is None:
             return {"ok": False, "error": f"Transaction {tx_id} not found"}
-        amt = round(float(amount), 2)
+        try:
+            raw_amt = float(amount)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": f"Invalid refund amount: {amount!r}"}
+        if not math.isfinite(raw_amt):
+            return {"ok": False, "error": f"Refund amount must be finite, got {amount!r}"}
+        amt = round(raw_amt, 2)
         orig_amt = round(float(tx["amount"]), 2)
         if amt <= 0 or amt > orig_amt:
             return {"ok": False, "error": f"Invalid refund amount {amt} for tx amount {orig_amt}"}

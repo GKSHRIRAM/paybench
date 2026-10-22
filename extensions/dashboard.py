@@ -10,28 +10,28 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
-import subprocess
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
 import httpx
-from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from openai import RateLimitError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from extensions.coarena_adapter import (
-    DEFAULT_COARENA_BASE_URL,
     CoarenaAdapter,
     list_coarena_models,
+    list_openai_compat_models,
     submit_coarena_feedback,
 )
 from extensions.config import (
     ModelPricing,
+    current_git_commit,
     get_coarena_api_key,
     get_provider_api_key,
     load_config,
@@ -52,27 +52,55 @@ from extensions.upstream_runner import (
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+MAX_JOBS_IN_MEMORY = 50
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,80}$")
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
 
 
 class StartRunRequest(BaseModel):
     provider: Literal["groq", "coarena"]
-    model_a: str = Field(..., min_length=1)
-    model_b: Optional[str] = None
+    model_a: str = Field(..., min_length=1, max_length=120)
+    model_b: Optional[str] = Field(default=None, max_length=120)
     suite: Literal["custom", "all", "upstream"] = "custom"
     k_trials: int = Field(default=1, ge=1, le=5)
-    run_id: Optional[str] = None
+    run_id: Optional[str] = Field(default=None, max_length=80)
 
+    @field_validator("model_a")
+    @classmethod
+    def validate_model_a(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("Model A ID cannot be empty.")
+        if _has_control_chars(s):
+            raise ValueError("Model A ID contains invalid control characters.")
+        return s
 
-def _current_git_commit() -> str:
-    try:
-        out = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        )
-        return out.strip()
-    except Exception:
-        return "unknown"
+    @field_validator("model_b")
+    @classmethod
+    def validate_model_b(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        s = v.strip()
+        if not s:
+            return None
+        if _has_control_chars(s):
+            raise ValueError("Model B ID contains invalid control characters.")
+        return s
+
+    @field_validator("run_id")
+    @classmethod
+    def validate_run_id(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        s = v.strip()
+        if not s:
+            return None
+        if not _RUN_ID_RE.match(s) or ".." in s:
+            raise ValueError("run_id must match ^[A-Za-z0-9_.-]{1,80}$ without '..'.")
+        return s
 
 
 def _load_task_metadata(custom_tasks_path: str | Path) -> Dict[str, Dict[str, Any]]:
@@ -108,17 +136,13 @@ def _list_groq_models(
     base_url: str = DEFAULT_GROQ_BASE_URL,
     timeout: float = 20.0,
 ) -> List[Dict[str, Any]]:
-    url = f"{base_url.rstrip('/')}/models"
-    resp = httpx.get(
-        url,
-        headers={"Authorization": f"Bearer {api_key}"},
-        timeout=timeout,
-    )
-    resp.raise_for_status()
-    body = resp.json()
-    if isinstance(body, dict) and isinstance(body.get("data"), list):
-        return body["data"]
-    return []
+    return list_openai_compat_models(api_key=api_key, base_url=base_url, timeout=timeout)
+
+
+def _format_http_error_detail(provider: str, exc: httpx.HTTPError) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"{provider} API returned HTTP {exc.response.status_code}."
+    return f"{provider} API request failed ({exc.__class__.__name__})."
 
 
 def _list_all_runs(db_path: Path) -> List[Dict[str, Any]]:
@@ -263,6 +287,14 @@ def create_app(
         version="0.2.0",
     )
     app.state.jobs = jobs
+
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next: Any) -> Any:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
 
     if FRONTEND_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
@@ -424,7 +456,10 @@ def create_app(
             else:
                 models = _list_groq_models(api_key=api_key, base_url=base_url)
         except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"{norm} API error: {exc}") from exc
+            raise HTTPException(
+                status_code=502,
+                detail=_format_http_error_detail(norm, exc),
+            ) from exc
 
         model_ids = sorted(
             str(m["id"]) for m in models if isinstance(m, dict) and m.get("id")
@@ -444,6 +479,9 @@ def create_app(
 
     @app.post("/api/providers/coarena/feedback")
     def coarena_feedback_endpoint(payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+        if not payload:
+            raise HTTPException(status_code=400, detail="Feedback payload cannot be empty.")
+        cfg = load_config(cfg_file)
         try:
             api_key = get_coarena_api_key(required=True)
             assert api_key is not None
@@ -453,12 +491,12 @@ def create_app(
             result = submit_coarena_feedback(
                 api_key=api_key,
                 payload=payload,
-                base_url=DEFAULT_COARENA_BASE_URL,
+                base_url=cfg.coarena.base_url,
             )
         except httpx.HTTPError as exc:
             raise HTTPException(
                 status_code=502,
-                detail=f"Coarena feedback API error: {exc}",
+                detail=_format_http_error_detail("coarena feedback", exc),
             ) from exc
         return {"provider": "coarena", "ok": True, "response": result}
 
@@ -558,6 +596,15 @@ def create_app(
         }
         jobs[job_id] = job
         job_order.append(job_id)
+        while len(job_order) > MAX_JOBS_IN_MEMORY:
+            oldest_idx = next(
+                (i for i, jid in enumerate(job_order) if jobs[jid]["status"] not in ("running", "waiting_traffic")),
+                None,
+            )
+            if oldest_idx is None:
+                break
+            evict_id = job_order.pop(oldest_idx)
+            jobs.pop(evict_id, None)
 
         def _append_log(msg: str) -> None:
             job["logs"].append(msg)
@@ -579,7 +626,7 @@ def create_app(
             storage.init_db()
             storage.create_run(
                 run_id=run_id,
-                git_commit=_current_git_commit(),
+                git_commit=current_git_commit(),
                 k_trials=req.k_trials,
             )
 
@@ -646,6 +693,7 @@ def create_app(
                                     adapter=adapter,
                                     upstream_dir=upstream_path,
                                     max_turns=cfg.evaluation.max_turns,
+                                    on_wait=_on_wait,
                                 )
                                 storage.record_episode(
                                     run_id=run_id,

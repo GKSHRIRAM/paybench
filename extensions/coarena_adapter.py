@@ -38,12 +38,12 @@ class CoarenaAdapter(GroqAdapter):
         super().__init__(api_key=api_key, groq_config=base_cfg, client=client)
 
 
-def list_coarena_models(
+def list_openai_compat_models(
     api_key: str,
-    base_url: str = DEFAULT_COARENA_BASE_URL,
+    base_url: str,
     timeout: float = 20.0,
 ) -> List[Dict[str, Any]]:
-    """Fetch available model definitions from ``GET {base_url}/models``."""
+    """Fetch available model definitions from any OpenAI-compatible ``GET /models`` endpoint."""
     url = f"{base_url.rstrip('/')}/models"
     resp = httpx.get(
         url,
@@ -57,6 +57,15 @@ def list_coarena_models(
     if isinstance(body, list):
         return body
     return []
+
+
+def list_coarena_models(
+    api_key: str,
+    base_url: str = DEFAULT_COARENA_BASE_URL,
+    timeout: float = 20.0,
+) -> List[Dict[str, Any]]:
+    """Fetch available model definitions from ``GET {base_url}/models``."""
+    return list_openai_compat_models(api_key=api_key, base_url=base_url, timeout=timeout)
 
 
 def submit_coarena_feedback(

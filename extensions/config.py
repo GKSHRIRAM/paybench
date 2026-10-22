@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 from typing import Dict
 
@@ -82,26 +83,40 @@ def load_config(config_path: str | Path = DEFAULT_CONFIG_PATH) -> BenchmarkConfi
     return BenchmarkConfig.model_validate(raw)
 
 
+def current_git_commit() -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        return out.strip()
+    except Exception:
+        return "unknown"
+
+
 def get_groq_api_key(required: bool = True) -> str | None:
     load_dotenv()
-    key = os.getenv("GROQ_API_KEY")
+    raw = os.getenv("GROQ_API_KEY")
+    key = raw.strip() if raw is not None else ""
     if required and (not key or key.startswith("gsk_your_")):
         raise RuntimeError(
             "GROQ_API_KEY is missing or still set to the placeholder value. "
             "Set it in your environment or .env file."
         )
-    return key
+    return key or None
 
 
 def get_coarena_api_key(required: bool = True) -> str | None:
     load_dotenv()
-    key = os.getenv("COARENA_API_KEY")
-    if required and (not key or key.strip() == "" or key.startswith("your_coarena_")):
+    raw = os.getenv("COARENA_API_KEY")
+    key = raw.strip() if raw is not None else ""
+    if required and (not key or key.startswith("your_coarena_")):
         raise RuntimeError(
             "COARENA_API_KEY is missing or still set to the placeholder value. "
             "Set it in your environment or .env file."
         )
-    return key
+    return key or None
 
 
 def get_provider_api_key(provider: str, required: bool = True) -> str | None:

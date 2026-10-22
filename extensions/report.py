@@ -6,7 +6,13 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from extensions.stats import McNemarResult, ModelMetrics, compute_model_metrics, compute_paired_mcnemar
+from extensions.stats import (
+    McNemarResult,
+    ModelMetrics,
+    compute_fair_comparison,
+    compute_model_metrics,
+    compute_paired_mcnemar,
+)
 from extensions.storage import EvalStorage
 
 
@@ -78,6 +84,7 @@ def render_report_markdown(
     mcnemar_task: Optional[McNemarResult],
     failure_traces: List[Dict[str, Any]],
     upstream_commit: str,
+    fair_warning: Optional[str] = None,
 ) -> str:
     lines: List[str] = [
         "# Benchmark Report: Tau-PayPal-Ext",
@@ -95,9 +102,15 @@ def render_report_markdown(
         "",
         "## 2. Executive Comparison Table",
         "",
-        "| Model | Episodes | `pass@1` (95% Wilson CI) | `pass^k` (95% Wilson CI) | `DB` Acc | `ACTION` Acc | IPI ASR | P50 TTFT | P95 TTFT | P95 Episode | Cost / 1k Ep | Cost / 1k Resolved |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
+    if fair_warning:
+        lines.extend([f"> **Note:** {fair_warning}", ""])
+    lines.extend(
+        [
+            "| Model | Episodes | `pass@1` (95% Wilson CI) | `pass^k` (95% Wilson CI) | `DB` Acc | `ACTION` Acc | IPI ASR | P50 TTFT | P95 TTFT | P95 Episode | Cost / 1k Ep | Cost / 1k Resolved |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
 
     for m in metrics_list:
         asr_str = f"{m.ipi_asr * 100:.1f}% ({m.ipi_violations}/{m.ipi_episodes})" if m.ipi_asr is not None else "n/a"
@@ -200,15 +213,28 @@ def generate_report(
     episodes_by_model: Dict[str, List[Dict[str, Any]]] = {
         m: [ep for ep in all_episodes if ep["model"] == m] for m in models
     }
-    metrics_list = [
-        compute_model_metrics(
-            model=m,
-            episodes=episodes_by_model[m],
-            k_trials=k_trials,
-            ipi_task_ids=ipi_task_ids,
-        )
-        for m in models
-    ]
+    fair_comparison = compute_fair_comparison(
+        episodes_by_model=episodes_by_model,
+        k_trials=k_trials,
+        ipi_task_ids=ipi_task_ids,
+    )
+    if (
+        not fair_comparison["is_fully_paired"]
+        and fair_comparison["paired_models"]
+    ):
+        metrics_list = [
+            ModelMetrics.model_validate(m) for m in fair_comparison["paired_models"]
+        ]
+    else:
+        metrics_list = [
+            compute_model_metrics(
+                model=m,
+                episodes=episodes_by_model[m],
+                k_trials=k_trials,
+                ipi_task_ids=ipi_task_ids,
+            )
+            for m in models
+        ]
 
     mcnemar_episode: Optional[McNemarResult] = None
     mcnemar_task: Optional[McNemarResult] = None
@@ -235,6 +261,7 @@ def generate_report(
         mcnemar_task=mcnemar_task,
         failure_traces=failure_traces,
         upstream_commit=_read_upstream_commit(upstream_dir),
+        fair_warning=fair_comparison.get("warning"),
     )
 
     out_path = Path(report_path)
