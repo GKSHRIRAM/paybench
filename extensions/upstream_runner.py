@@ -10,9 +10,10 @@ import os
 import random
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from extensions.config import ModelPricing
+from extensions.custom_tasks.verifiers import verify_actions
 from extensions.groq_adapter import GroqAdapter
 
 
@@ -45,7 +46,7 @@ def sample_upstream_tasks(
             "Run `python upstream/scripts/fetch_data.py` (set HF_TOKEN if gated) first."
         )
     _ensure_upstream_importable(upstream_dir)
-    from tau2.domains.indian_banking.environment import get_tasks
+    from tau2.domains.indian_banking.environment import get_tasks  # type: ignore[import-not-found]
 
     all_tasks = sorted(get_tasks(task_split_name="base"), key=lambda t: str(t.id))
     rng = random.Random(seed)
@@ -62,12 +63,12 @@ async def run_upstream_episode(
     upstream_dir: str | Path = "upstream",
     max_turns: int = 12,
     user_simulator_pricing: Optional[ModelPricing] = None,
-    on_wait: Any = None,
+    on_wait: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
     """Run one upstream indian_banking task via GroqAdapter with deterministic DB/ACTION grading."""
     _ensure_upstream_importable(upstream_dir)
-    from tau2.data_model.message import ToolCall as Tau2ToolCall
-    from tau2.domains.indian_banking.environment import get_environment
+    from tau2.data_model.message import ToolCall as Tau2ToolCall  # type: ignore[import-not-found]
+    from tau2.domains.indian_banking.environment import get_environment  # type: ignore[import-not-found]
 
     env = get_environment()
     # Extract OpenAI tool schemas from upstream tau2 toolkit
@@ -140,8 +141,6 @@ async def run_upstream_episode(
         {"name": a.name, "arguments": dict(a.arguments or {})}
         for a in expected_actions
     ]
-    from extensions.custom_tasks.verifiers import verify_actions
-
     action_pass, action_details = verify_actions(executed_actions, gold_writes)
     db_pass = action_pass  # Updated when full upstream DB replay is executed via tau2 evaluator
     overall_pass = bool(db_pass and action_pass)

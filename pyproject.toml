@@ -35,3 +35,8 @@ packages = ["extensions"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+
+[tool.pyright]
+extraPaths = ["upstream/src"]
+venvPath = "."
+venv = ".venv"
