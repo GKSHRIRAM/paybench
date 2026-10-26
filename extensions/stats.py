@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 from pydantic import BaseModel
@@ -259,7 +259,7 @@ def compute_paired_mcnemar(
 
 
 def compute_fair_comparison(
-    episodes_by_model: Dict[str, Sequence[Dict[str, Any]]],
+    episodes_by_model: Mapping[str, Sequence[Dict[str, Any]]],
     k_trials: int = 3,
     ipi_task_ids: Optional[set[str]] = None,
     alpha: float = 0.05,
