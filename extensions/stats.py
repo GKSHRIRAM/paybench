@@ -64,8 +64,8 @@ def compute_wilson_ci(count: int, nobs: int, alpha: float = 0.05) -> ConfidenceI
         estimate=count / nobs,
         low=float(max(0.0, low)),
         high=float(min(1.0, high)),
-        count=int(count),
-        nobs=int(nobs),
+        count=count,
+        nobs=nobs,
     )
 
 
@@ -226,7 +226,7 @@ def compute_paired_mcnemar(
     ]
     res = mcnemar(table, exact=True)
     p_value = float(res.pvalue)
-    significant = bool(p_value < alpha)
+    significant = p_value < alpha
 
     if significant:
         winner = model_b if a_fail_b_pass > a_pass_b_fail else model_a
