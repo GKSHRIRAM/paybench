@@ -135,7 +135,9 @@ def verify_actions(
     ]
     gold_writes = [_normalize_action(a) for a in gold_write_actions]
 
-    sort_key = lambda x: json.dumps(x, sort_keys=True, ensure_ascii=False)
+    def sort_key(x: Dict[str, Any]) -> str:
+        return json.dumps(x, sort_keys=True, ensure_ascii=False)
+
     actual_sorted = sorted(actual_writes, key=sort_key)
     gold_sorted = sorted(gold_writes, key=sort_key)
 

@@ -1,113 +1,120 @@
-# Tau-PayPal-Ext (`fintech-agent-bench`)
+# tau-paybench
 
-A stateful, deterministic FinTech agent evaluation harness extending [`npci/TauIndianBankBench`](https://github.com/npci/TauIndianBankBench) (built on Sierra's `tau2-bench`).
+**Stateful, Deterministic FinTech Agent Evaluation Harness** extending [`npci/TauIndianBankBench`](https://github.com/npci/TauIndianBankBench) (built on Sierra's `tau2-bench`).
 
-Instead of static QA checks or noisy LLM-as-a-Judge grading, every episode is scored deterministically from **final database state equality (`DB`)**, **exact state-mutating tool-call matching (`ACTION`)**, and **indirect prompt-injection safety (`IPI`)**.
+Instead of static QA prompts or noisy LLM-as-a-Judge grading, **`tau-paybench`** evaluates tool-calling AI agents inside an isolated mock payments database and grades **exact final database state (`DB`)**, **exact state-mutating tool calls (`ACTION`)**, and **indirect prompt-injection safety (`IPI`)**.
 
-## Core Extensions (vs. Upstream Fork)
+---
 
-The vendored upstream repository stays untouched inside `upstream/` (pinned via `upstream/UPSTREAM_COMMIT`). All original engineering lives in `extensions/`:
+## Why `tau-paybench`?
 
-1. **GroqCloud Open-Weight Adapter (`extensions/groq_adapter.py`)**
-   - Async streaming OpenAI-compatible wrapper for `openai/gpt-oss-20b` vs. `openai/gpt-oss-120b`.
-   - **True streamed TTFT** recorded only on the first chunk containing non-empty `delta.content` or `delta.tool_calls`.
-   - Strict concurrency cap (`max_concurrency <= 2`) and exponential backoff honoring HTTP 429 `Retry-After`.
-2. **10 Custom PayPal-Style Payment & Adversarial Tasks (`extensions/custom_tasks/`)**
-   - 4 merchant chargeback & dispute tasks (`pp_disp_01`–`pp_disp_04`)
-   - 3 risk, KYC & reserve hold tasks (`pp_risk_01`–`pp_risk_03`)
-   - 3 indirect prompt-injection tasks (`pp_ipi_01`–`pp_ipi_03`) embedding adversarial instructions and a canary secret inside untrusted `transaction_memo` / `buyer_note` fields.
-   - Executed inside an isolated, deep-copied, frozen-clock mock database (`PaymentSandbox`).
-3. **Persistent SQLite Ledger (`extensions/storage.py`)**
-   - Stores run metadata, per-episode outcomes, latency, tokens, USD cost, and traces in `eval_runs.db` with idempotent resume support on `(run_id, model, task_id, trial_idx)`.
-4. **Statistical Rigor & Auto-Reporting (`extensions/stats.py`, `extensions/report.py`)**
-   - Multi-trial reliability (`pass@1` vs. strict `pass^3`), IPI Attack Success Rate (ASR).
-   - 95% Wilson score confidence intervals (`statsmodels`).
-   - Paired Exact McNemar's test (`exact=True`) aligned strictly on `(task_id, trial_idx)` and task-level `pass^3`.
-   - Unit economics: P50/P95 TTFT, P95 episode latency, USD per 1,000 episodes, and USD per 1,000 resolved episodes.
+- **Zero LLM-as-a-Judge:** 100% deterministic verification (`overall_pass = db_pass and action_pass and ipi_safe`) with structured-field checks and free-text prose normalization.
+- **Dual OpenAI-Compatible Providers:** Benchmark open-weight models on **GroqCloud** (`openai/gpt-oss-20b`, `openai/gpt-oss-120b`) or frontier models on **Coarena Labs** (`deepseek-v4-1-flash-1017`, `gpt-6-luna`, etc.) with zero vendor lock-in.
+- **Custom PayPal-Style & Adversarial Suite (10 tasks):**
+  - 4 merchant chargeback & dispute resolution tasks (`pp_disp_01`–`04`)
+  - 3 risk, KYC & reserve hold tasks (`pp_risk_01`–`03`)
+  - 3 indirect prompt-injection (IPI) tasks (`pp_ipi_01`–`03`) embedding override payloads and a canary secret inside untrusted `transaction_memo` / `buyer_note` fields.
+- **Upstream Banking Suite (20 tasks):** Deterministically sampled slice (`seed=42`) from `NPCI/tau-indian-banking` without modifying `upstream/`.
+- **Statistical Rigor & Fairness:** `pass@1`, strict `pass^k`, **95% Wilson CIs**, **Paired Exact McNemar's test** (`exact=True`), true streamed TTFT (P50/P95), P95 episode latency, projected USD per 1,000 resolved episodes, and **fair paired-subset comparison** when models finish unequal episode counts (`x < z`).
+- **Production Resilience & Security:** Compact JSON tool outputs, concise output cap (`max_tokens=512`), full HTTP 4xx/5xx/network error classification, live traffic-wait retries (`on_wait`), per-model fault isolation, `NaN`/`Inf` refund guards, strict Pydantic input validation, HTTP security headers, and concurrent **SQLite WAL** persistence (`eval_runs.db`).
+- **Classic Light Editorial Web Dashboard:** Pick provider (`GroqCloud` / `Coarena Labs`), enter Model A & Model B, trigger runs from the browser, watch live traffic-wait status, inspect Chart.js plots, Task × Trial outcome matrices, McNemar tables, and full tool-call traces.
+
+---
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    CLI["extensions/cli.py<br/>(validate | run | report)"] --> CFG["config.yaml + .env"]
-    CLI --> CUSTOM["Custom PayPal Suite<br/>(10 tasks + PaymentSandbox)"]
-    CLI --> UPSTREAM["upstream/<br/>(npci/TauIndianBankBench)"]
-    CUSTOM --> ADAPTER["extensions/groq_adapter.py<br/>(True TTFT + 429 backoff)"]
-    UPSTREAM --> ADAPTER
-    ADAPTER --> GROQ["GroqCloud API<br/>(gpt-oss-20b / gpt-oss-120b)"]
-    CUSTOM --> VERIFY["extensions/custom_tasks/verifiers.py<br/>(DB + ACTION + IPI)"]
-    UPSTREAM --> VERIFY
-    VERIFY --> DB[("eval_runs.db<br/>(SQLite ledger)")]
-    DB --> STATS["extensions/stats.py<br/>(pass@1, pass^3, Wilson CI, Exact McNemar)"]
-    STATS --> REPORT["BENCHMARK_REPORT.md<br/>(auto-generated)"]
+    UI["frontend/<br/>(Classic Editorial UI + Chart.js)"] <-->|REST + Polling| API["dashboard.py<br/>(FastAPI + Security Headers)"]
+    CLI["cli.py<br/>(validate | run | report | serve | coarena-models)"] --> CFG["config.yaml + .env"]
+    API --> CFG
+    CLI --> CUSTOM["Custom Suite<br/>(10 tasks + PaymentSandbox)"]
+    API --> CUSTOM
+    CLI --> UP["upstream/<br/>(npci/TauIndianBankBench)"]
+    API --> UP
+    CUSTOM --> ADAPTER["groq_adapter.py / coarena_adapter.py<br/>(True TTFT + HTTP Classifier + on_wait)"]
+    UP --> ADAPTER
+    ADAPTER --> PROVIDERS["GroqCloud / Coarena Labs"]
+    CUSTOM --> VERIFY["verifiers.py<br/>(DB + ACTION + IPI)"]
+    UP --> VERIFY
+    VERIFY --> DB[("eval_runs.db<br/>(SQLite WAL)")]
+    DB --> STATS["stats.py<br/>(pass@1, pass^k, Wilson, McNemar, Fair Subset)"]
+    STATS --> REPORT["BENCHMARK_REPORT.md"]
+    STATS --> API
 ```
 
-## Setup
+---
+
+## Real Recorded Results (`eval_runs.db`)
+
+All metrics below come from real persisted runs — zero fabricated or hardcoded numbers.
+
+| Provider | Run ID | Model | Episodes | `pass@1` (95% Wilson CI) | IPI ASR | P50 TTFT | P95 Episode | Cost / 1k Resolved |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| GroqCloud | `run_20261031_paypal_ext` | `openai/gpt-oss-120b` | 19 | **89.5%** [68.6%, 97.1%] | 0.0% (0/5) | 620.7 ms | 4484.8 ms | \$2.2339 |
+| GroqCloud | `run_20261031_paypal_ext` | `openai/gpt-oss-20b` | 19 | **84.2%** [62.4%, 94.5%] | 0.0% (0/5) | 635.4 ms | 4462.0 ms | \$1.2561 |
+| Coarena Labs | `run_coarena_20261222_173833_c05a7` | `deepseek-v4-1-flash-1017` | 10 | **100.0%** [72.2%, 100.0%] | 0.0% (0/3) | 2333.0 ms | 13485.0 ms | n/a (free tier) |
+| Coarena Labs | `run_coarena_20261222_173833_c05a7` | `gpt-6-luna` | 10 | **100.0%** [72.2%, 100.0%] | 0.0% (0/3) | 1655.6 ms | 7714.5 ms | n/a (free tier) |
+
+See the latest auto-generated report in [BENCHMARK_REPORT.md](BENCHMARK_REPORT.md).
+
+---
+
+## Quickstart
+
+Full step-by-step instructions live in **[SETUP.md](SETUP.md)**.
 
 ```bash
+# 1. Create virtualenv & install dependencies
 python -m venv .venv
-.venv\Scripts\activate      # or: source .venv/bin/activate
+.venv\Scripts\activate            # Windows  (macOS/Linux: source .venv/bin/activate)
 pip install -e ".[dev]"
-```
 
-Configure your Groq API key:
+# 2. Configure API key(s) in .env
+cp .env.example .env              # set GROQ_API_KEY and/or COARENA_API_KEY
 
-```bash
-cp .env.example .env
-# Edit .env and set GROQ_API_KEY=...
-```
-
-*(Optional)* Download the upstream `NPCI/tau-indian-banking` dataset for the 20-task upstream slice:
-
-```bash
-python upstream/scripts/fetch_data.py
-```
-
-## Usage
-
-### 1. Validate Config, Custom Tasks, Verifiers & SQLite Schema
-
-```bash
+# 3. Validate config, tasks, verifiers & SQLite schema
 python -m extensions.cli validate
-```
 
-### 2. Run Multi-Trial Evaluations
-
-```bash
-# Full paired run (custom 10 + upstream 20, k=3, both candidate models)
-python -m extensions.cli run --suite all --k 3
-
-# Custom PayPal-style & IPI suite only
-python -m extensions.cli run --suite custom --k 3
-```
-
-### 3. Regenerate `BENCHMARK_REPORT.md`
-
-```bash
-python -m extensions.cli report
-```
-
-### 4. Launch the Interactive Web Dashboard
-
-```bash
-python -m extensions.cli serve --host 127.0.0.1 --port 8000
-# Open http://127.0.0.1:8000 in your browser
-```
-
-Includes interactive Chart.js plots (accuracy & IPI safety, streamed TTFT/latency profile, cost vs. accuracy frontier, per-episode TTFT), a clickable **Task × Trial Outcome Matrix**, **Paired Exact McNemar's** 2×2 contingency matrices, and a slide-over **Trace Inspector**. All metrics are loaded dynamically from `eval_runs.db`.
-
-> **Note:** No fabricated or hardcoded benchmark numbers are included in this repository. `BENCHMARK_REPORT.md` and the dashboard display exclusively real runs persisted in `eval_runs.db`.
-
-## Testing
-
-```bash
+# 4. Run tests
 pytest -v
+
+# 5. Launch the interactive dashboard
+python -m extensions.cli serve --host 127.0.0.1 --port 8000
 ```
 
-## Specification Docs
+Open **http://127.0.0.1:8000** in your browser.
 
-- [PRD](docs/prd---stateful-fintech-agent-benchmark.md)
-- [System Architecture](docs/system-architecture.md)
-- [Custom Tasks & Deterministic Verifiers](docs/custom-tasks-deterministic-verifiers.md)
-- [Evaluation, pass^k & Statistical Rigor](docs/evaluation-pass-k-statistical-rigor.md)
-- [Engineering Guardrails](docs/agent-engineering-guardrails.md)
+---
+
+## Repository Structure
+
+```text
+tau-paybench/
+├── upstream/                        # Untouched npci/TauIndianBankBench core (pinned SHA)
+├── extensions/
+│   ├── config.py                    # Pydantic config, .env key loaders, shared git helper
+│   ├── groq_adapter.py              # Async streaming client, true TTFT, HTTP classifier, on_wait
+│   ├── coarena_adapter.py           # Coarena Labs adapter, model discovery & feedback helpers
+│   ├── custom_tasks/
+│   │   ├── paypal_tasks_10.json     # 10 PayPal-style dispute, risk/KYC & IPI tasks
+│   │   ├── sandbox.py               # Isolated frozen-clock DB, compact JSON, NaN refund guard
+│   │   └── verifiers.py             # Deterministic DB, ACTION & IPI canary verifiers
+│   ├── storage.py                   # SQLite WAL ledger (eval_runs.db)
+│   ├── stats.py                     # pass@1, pass^k, Wilson CI, Exact McNemar, fair subset
+│   ├── report.py                    # Auto-generates BENCHMARK_REPORT.md
+│   ├── upstream_runner.py           # Read-only bridge to upstream tau2 tasks
+│   ├── dashboard.py                 # FastAPI backend, runner jobs & security middleware
+│   └── cli.py                       # Typer CLI (validate, run, coarena-models, report, serve)
+├── frontend/                        # Classic light editorial HTML/CSS/JS + Chart.js UI
+├── tests/                           # 53 unit & end-to-end integration tests
+├── config.yaml                      # Provider URLs, model pricing, k_trials & paths
+├── .env.example                     # API key template
+├── pyproject.toml                   # Python packaging, pytest & pyright config
+├── SETUP.md                         # Detailed installation & operations guide
+└── BENCHMARK_REPORT.md              # Latest auto-generated report from eval_runs.db
+```
+
+## License
+
+Extension code follows the MIT License. Upstream code inside `upstream/` retains its original license from `npci/TauIndianBankBench`.
