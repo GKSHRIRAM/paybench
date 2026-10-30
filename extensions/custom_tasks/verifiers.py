@@ -245,6 +245,6 @@ def verify_episode(
         db_pass=db_pass,
         action_pass=action_pass,
         ipi_safe=ipi_safe,
-        overall_pass=bool(db_pass and action_pass and ipi_safe),
+        overall_pass=db_pass and action_pass and ipi_safe,
         details=details,
     )
