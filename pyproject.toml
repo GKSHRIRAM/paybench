@@ -3,7 +3,7 @@ requires = ["hatchling>=1.25.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "fintech-agent-bench"
+name = "paybench"
 version = "0.1.0"
 description = "Stateful, deterministic FinTech agent evaluation harness extending npci/TauIndianBankBench (Tau-PayPal-Ext)"
 readme = "README.md"
@@ -27,7 +27,7 @@ dev = [
 ]
 
 [project.scripts]
-fintech-bench = "extensions.cli:app"
+paybench = "extensions.cli:app"
 
 [tool.hatch.build.targets.wheel]
 packages = ["extensions"]

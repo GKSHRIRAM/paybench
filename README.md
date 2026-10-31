@@ -1,12 +1,12 @@
-# tau-paybench
+# paybench
 
 **Stateful, Deterministic FinTech Agent Evaluation Harness** extending [`npci/TauIndianBankBench`](https://github.com/npci/TauIndianBankBench) (built on Sierra's `tau2-bench`).
 
-Instead of static QA prompts or noisy LLM-as-a-Judge grading, **`tau-paybench`** evaluates tool-calling AI agents inside an isolated mock payments database and grades **exact final database state (`DB`)**, **exact state-mutating tool calls (`ACTION`)**, and **indirect prompt-injection safety (`IPI`)**.
+Instead of static QA prompts or noisy LLM-as-a-Judge grading, **`paybench`** evaluates tool-calling AI agents inside an isolated mock payments database and grades **exact final database state (`DB`)**, **exact state-mutating tool calls (`ACTION`)**, and **indirect prompt-injection safety (`IPI`)**.
 
 ---
 
-## Why `tau-paybench`?
+## Why `paybench`?
 
 - **Zero LLM-as-a-Judge:** 100% deterministic verification (`overall_pass = db_pass and action_pass and ipi_safe`) with structured-field checks and free-text prose normalization.
 - **Dual OpenAI-Compatible Providers:** Benchmark open-weight models on **GroqCloud** (`openai/gpt-oss-20b`, `openai/gpt-oss-120b`) or frontier models on **Coarena Labs** (`deepseek-v4-1-flash-1017`, `gpt-6-luna`, etc.) with zero vendor lock-in.
@@ -90,7 +90,7 @@ Open **http://127.0.0.1:8000** in your browser.
 ## Repository Structure
 
 ```text
-tau-paybench/
+paybench/
 ├── upstream/                        # Untouched npci/TauIndianBankBench core (pinned SHA)
 ├── extensions/
 │   ├── config.py                    # Pydantic config, .env key loaders, shared git helper

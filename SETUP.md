@@ -1,4 +1,4 @@
-# Setup Guide (`tau-paybench`)
+# Setup Guide (`paybench`)
 
 Step-by-step instructions to install, configure, validate, run benchmarks, and launch the web dashboard locally.
 
@@ -17,8 +17,8 @@ Step-by-step instructions to install, configure, validate, run benchmarks, and l
 ## 2. Clone & Create Virtual Environment
 
 ```bash
-git clone <your-repo-url> tau-paybench
-cd tau-paybench
+git clone <your-repo-url> paybench
+cd paybench
 
 python -m venv .venv
 ```
