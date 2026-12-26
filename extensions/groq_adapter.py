@@ -163,7 +163,7 @@ def classify_api_error(exc: Exception) -> ErrorClassification:
         )
     if isinstance(
         exc,
-        (APIConnectionError, APITimeoutError, httpx.TimeoutException, httpx.ConnectError),
+        (APIConnectionError, APITimeoutError, httpx.TransportError),
     ):
         return ErrorClassification(
             category="network_error",
@@ -270,8 +270,7 @@ class GroqAdapter:
                 APIConnectionError,
                 APITimeoutError,
                 APIStatusError,
-                httpx.TimeoutException,
-                httpx.ConnectError,
+                httpx.TransportError,
             ) as exc:
                 info = classify_api_error(exc)
                 if not info.retryable or attempt >= self.config.max_retries:
